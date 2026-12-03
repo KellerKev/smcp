@@ -1,4 +1,114 @@
 {
+  "delegation": {
+    "chain": [
+      {
+        "canonical": "{\"delegatee\":\"nodeB\",\"delegator\":\"nodeA\",\"depth\":2,\"expires_at\":4102444800.0,\"issued_at\":1700000000.0,\"parent\":\"d6637954cbef5620552a0fba0025ae43ed09a15549020104611fdf3567b54df0\",\"scope\":{\"permissions\":[\"task:*\"],\"tools\":[\"search\",\"read_*\"]},\"typ\":\"smcp-delegation\",\"v\":1}",
+        "link_hash": "860b1be32760654948cb89e2d4c81ec1c1e6dea045ea84033d640a0b7ca9f302",
+        "signed": {
+          "link": {
+            "delegatee": "nodeB",
+            "delegator": "nodeA",
+            "depth": 2,
+            "expires_at": 4102444800.0,
+            "issued_at": 1700000000.0,
+            "parent": "d6637954cbef5620552a0fba0025ae43ed09a15549020104611fdf3567b54df0",
+            "scope": {
+              "permissions": [
+                "task:*"
+              ],
+              "tools": [
+                "search",
+                "read_*"
+              ]
+            },
+            "typ": "smcp-delegation",
+            "v": 1
+          },
+          "sig_alg": "HS256",
+          "signature": "7a7392a4d89b50d4554fa7c77962cef02828ff5141cf2ba352fc4fd0ae988fee"
+        }
+      },
+      {
+        "canonical": "{\"delegatee\":\"nodeC\",\"delegator\":\"nodeB\",\"depth\":1,\"expires_at\":1700003600.0,\"issued_at\":1700000060.0,\"parent\":\"860b1be32760654948cb89e2d4c81ec1c1e6dea045ea84033d640a0b7ca9f302\",\"scope\":{\"permissions\":[\"task:storage\"],\"tools\":[\"read_file\"]},\"typ\":\"smcp-delegation\",\"v\":1}",
+        "link_hash": "cb102df6aff725a0095e1338048cbcb559b6c4fc28b9cf71c4d91dfd3b9eab2a",
+        "signed": {
+          "link": {
+            "delegatee": "nodeC",
+            "delegator": "nodeB",
+            "depth": 1,
+            "expires_at": 1700003600.0,
+            "issued_at": 1700000060.0,
+            "parent": "860b1be32760654948cb89e2d4c81ec1c1e6dea045ea84033d640a0b7ca9f302",
+            "scope": {
+              "permissions": [
+                "task:storage"
+              ],
+              "tools": [
+                "read_file"
+              ]
+            },
+            "typ": "smcp-delegation",
+            "v": 1
+          },
+          "sig_alg": "HS256",
+          "signature": "b18381444aca25aafe05c3dda8b8928c971e822d87e1385bf662e4a0c01611a3"
+        }
+      }
+    ],
+    "client_jwt": "CJWT.delegation.vector",
+    "effective_scope": {
+      "permissions": [
+        "task:storage"
+      ],
+      "tools": [
+        "read_file"
+      ]
+    },
+    "hmac_secret": "federation_shared_secret_example",
+    "permission_covers": [
+      [
+        "task:*",
+        "task:storage",
+        true
+      ],
+      [
+        "task:*",
+        "task:*",
+        true
+      ],
+      [
+        "*",
+        "task:storage",
+        true
+      ],
+      [
+        "task:storage",
+        "task:*",
+        false
+      ],
+      [
+        "task:storage",
+        "task:ai",
+        false
+      ],
+      [
+        "task:*",
+        "*",
+        false
+      ],
+      [
+        "data:*",
+        "task:storage",
+        false
+      ],
+      [
+        "read_*",
+        "read_file",
+        true
+      ]
+    ],
+    "root_parent": "d6637954cbef5620552a0fba0025ae43ed09a15549020104611fdf3567b54df0"
+  },
   "ecdh": {
     "node_a": "nodeA",
     "node_b": "nodeB",

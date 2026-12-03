@@ -34,6 +34,8 @@ as-is and wraps it in a security + coordination layer**, so the same tools work 
   publicly-known secrets; plaintext transport is refused to non-loopback hosts
 - 🔁 **Replay protection** — signed messages carry a freshness window and are accepted only once
 - 🤝 **Multi-agent (A2A)** — agent-to-agent discovery and orchestration, sequential or parallel
+- 🪢 **Delegation chains** — a security context that only narrows as it passes from agent to agent:
+  each hop signs a link that can shrink permissions, tools, hop budget, and lifetime, never grow them
 - 🔌 **Connectors** — hardened DuckDB and filesystem integrations to build tools against
 - ✅ **MCP-compatible** — the security layer is opt-in; standard MCP tools keep working
 
@@ -43,7 +45,7 @@ with an audit trail (see [Security modes](#-security-modes) below).
 > **Status:** SMCP's *core* — auth (API-key / JWT / RS256), per-message encryption,
 > replay protection, per-tool authorization, TLS enforcement, fail-closed config, the connectors,
 > and external-IdP OAuth2 — is security-hardened and covered by an automated test suite (`pixi run
-> test`, 185 tests). The DuckDB connector fails closed at the engine level (host filesystem/network
+> test`, 218 tests). The DuckDB connector fails closed at the engine level (host filesystem/network
 > access is off unless opted in, and raw SQL is screened for file/network/extension access); the
 > filesystem connector enforces its extension allowlist symmetrically on read/delete/list; and
 > `SMCPConfig.load()` preserves every setting (TLS, JWT algorithm, and the full OAuth2/crypto/cluster
@@ -52,7 +54,8 @@ with an audit trail (see [Security modes](#-security-modes) below).
 > test suite), with pluggable discovery (static / DNS-SRV / Consul / etcd). Federated auth supports an
 > RS256 issuer — one node mints tokens with a private key, peers verify with the public key and cannot
 > forge — plus audience/issuer-bound tokens, per-node asymmetric forwarding proofs (no shared secret
-> can forge), and optional forward-secret ECDH session keys. Capability shadowing is refused, tool
+> can forge), optional forward-secret ECDH session keys, and delegation chains that carry a narrowed
+> security context through a chain of agents. Capability shadowing is refused, tool
 > invocation supports pluggable consent/output-filter hooks and a structured audit stream, and the
 > handshake negotiates protocol version. The wire protocol is specified in
 > [docs/SMCP_PROTOCOL.md](docs/SMCP_PROTOCOL.md) with conformance vectors so third parties can build
@@ -136,6 +139,33 @@ runs a server, since the server mints session tokens.)
 
 Tokens are bound to the federation issuer/audience, forwarding proofs are bound to their target node,
 and cross-node calls run over the authenticated SMCP WebSocket RPC.
+
+**Delegation chains — a narrowed context through a chain of agents.** Every forwarded request carries
+a signed delegation chain, one link per hop. Each link can only narrow what the next agent may do —
+`permissions`, an optional `tools` allow-list, the remaining hop budget, and the lifetime — and the
+receiver authorizes with that narrowed scope, not with the raw client token. A node delegates onward
+from the context its request arrived with:
+
+```python
+# at the originating node: hand nodeB only storage tasks, for ten minutes
+await node_a.forward_request(task, "nodeB", client_jwt,
+                             scope={"permissions": ["task:storage"]}, ttl=600)
+
+# at nodeB, inside _process_task_with_client_auth(task, ..., context=ctx):
+await node_b.forward_request(sub_task, "nodeC", context=ctx,
+                             scope={"permissions": ["task:storage"], "tools": ["read_file"]})
+```
+
+The client token bounds the chain with `max_delegation_depth` (default 3), optional `tools`, and
+`origin_node` — the node the token is handed to, the only one allowed to start a chain
+(`mint_client_jwt(..., origin_node="nodeA", max_delegation_depth=2, tools=[...])`). Set
+`origin_node`: every hop receives the client token, and without it a dishonest intermediate could
+restart from the token's full scope instead of extending the chain it was given. Links are signed
+with each node's proof key, so with per-node keys every agent along the path is cryptographically
+attributable, and a widened, re-ordered, truncated, re-rooted, expired, or looping chain is
+rejected. Set `security.require_delegation_chain = true` to refuse requests from peers that forward
+without one.
+See [§6 of the A2A spec](docs/SMCP_A2A_SPEC.md#6-delegation-chains-narrowed-security-context).
 
 **Hardening a federation further:**
 
@@ -413,7 +443,7 @@ This project is licensed under the MIT License.
 
 ## 🚦 Status
 
-- ✅ **Core SMCP**: security-hardened and test-covered (185 tests)
+- ✅ **Core SMCP**: security-hardened and test-covered (218 tests)
 - ✅ **Basic/Encrypted modes**: security-hardened, test-covered
 - ✅ **A2A / distributed system**: real multi-node networking over the authenticated SMCP
   WebSocket RPC (handshake → auth → tool-invoke), with a 2-node socket test. Pluggable node
@@ -437,6 +467,11 @@ This project is licensed under the MIT License.
   consent/output-filter hooks to Malgra's policy engine for prompt-injection / tool-poisoning defense
   (with a local injection-regex fast path + fail-open/closed), test-covered. See
   [docs/MALGRA_INTEGRATION.md](docs/MALGRA_INTEGRATION.md)
+- ✅ **Delegation chains**: signed, hash-chained links narrow scope, tools, hop budget, and lifetime
+  at every hop; receivers authorize with the narrowed scope (`tests/test_delegation.py`). The
+  link/hash/permission-matching vectors are published under `delegation` in the federation
+  conformance file for other implementations. Receivers that don't verify chains yet ignore them and
+  apply the client token's scope, so mixed federations keep working
 - ✅ **Cross-language interop**: the federation crypto (canonical proofs, HMAC/PS256 proofs, RS256
   tokens, ECDH, AES-GCM-AAD) is verified byte-for-byte against the Rust
   [Malgra](https://github.com/KellerKev/malgra) implementation via shared conformance vectors

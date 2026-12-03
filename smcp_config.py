@@ -143,6 +143,11 @@ class SecurityConfig:
     # against its registered public key — so no shared secret can forge a proof.
     # When unset, proofs fall back to the shared-secret HMAC scheme.
     proof_signing_key_path: Optional[str] = None
+    # Delegation chains (federated A2A). When True, a forwarded request without a
+    # signed delegation chain is refused, so every hop's narrowed scope is
+    # enforced. Off by default so peers that forward without a chain (older
+    # nodes) still interoperate, with the client token's own scope applying.
+    require_delegation_chain: bool = False
 
 
 @dataclass

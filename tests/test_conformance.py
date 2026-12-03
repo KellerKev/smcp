@@ -87,3 +87,32 @@ def test_federation_ps256_verify_vector():
                    hashes.SHA256())
     except InvalidSignature:
         assert False, "PS256 conformance signature failed to verify"
+
+
+def test_federation_delegation_chain_vector():
+    """Delegation links: canonical form, HMAC signature, hash chaining (the first
+    link's parent is SHA-256 of the client token), and scope narrowing."""
+    import hashlib
+    import hmac as _hmac
+    from smcp_federated_auth import (_canonical_json, link_hash, narrow_scope,
+                                     permission_covers, root_parent_hash)
+    d = FED["delegation"]
+    assert hashlib.sha256(d["client_jwt"].encode()).hexdigest() == d["root_parent"]
+    assert root_parent_hash(d["client_jwt"]) == d["root_parent"]
+    parent, scope = d["root_parent"], None
+    for entry in d["chain"]:
+        signed, link = entry["signed"], entry["signed"]["link"]
+        assert _canonical_json(link).decode() == entry["canonical"]
+        sig = _hmac.new(d["hmac_secret"].encode(), entry["canonical"].encode(),
+                        hashlib.sha256).hexdigest()
+        assert sig == signed["signature"]
+        # link hash = SHA-256 over the canonical signed object {link, signature, sig_alg}
+        raw = json.dumps(signed, sort_keys=True, separators=(",", ":")).encode()
+        assert hashlib.sha256(raw).hexdigest() == entry["link_hash"] == link_hash(signed)
+        assert link["parent"] == parent
+        if scope is not None:
+            assert narrow_scope(scope, link["scope"]) == link["scope"]
+        parent, scope = entry["link_hash"], link["scope"]
+    assert scope == d["effective_scope"]
+    for granted, requested, expected in d["permission_covers"]:
+        assert permission_covers(granted, requested) is expected, (granted, requested)
