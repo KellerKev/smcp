@@ -4,8 +4,20 @@
 
 # SMCP — Secure Model Context Protocol
 
-> **[MCP](https://modelcontextprotocol.io/) with authentication, per-message encryption, and
-> multi-agent (A2A) coordination — so MCP tools run safely over a network and between agents.**
+**AI agents run tools that execute code and read company data, and MCP, the standard way to give
+them tools, assumes one trusted machine.** Once a tool runs on another server, or one agent hands
+work to another, plain MCP has no authentication, no encryption, no proof of who asked, and nothing
+that stops a delegated agent from doing more than it was allowed.
+
+SMCP keeps MCP's tool model exactly as it is and adds what crossing a network needs:
+
+| The risk | What SMCP does |
+|---|---|
+| Anyone who reaches a tool server can call it | `api_key` → JWT sessions; RS256 so clients can verify tokens but not forge them |
+| Tool traffic can be read or changed on the way | every message encrypted and HMAC-signed, in both directions |
+| A captured message can be sent again | a freshness window, and each message accepted once |
+| A careless setup fails open | refuses empty, weak or publicly known secrets, and plaintext to remote hosts |
+| A delegated agent can exceed what the user allowed | signed delegation chains: permissions, tools, hops and lifetime only narrow |
 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
