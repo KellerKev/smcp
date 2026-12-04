@@ -1,0 +1,12 @@
+cff-version: 1.2.0
+message: "If you use or build on this work, please cite it as below."
+type: software
+title: "SMCP: Secure Model Context Protocol"
+abstract: "Authenticated, encrypted and auditable tool calls for AI agents, across machines and between agents, with signed delegation chains."
+authors:
+  - family-names: Keller
+    given-names: Kevin
+    website: "https://kevinkeller.org"
+repository-code: "https://github.com/KellerKev/smcp"
+license: MIT
+version: "0.1.0"
