@@ -43,8 +43,10 @@ sequenceDiagram
     S->>P: Federated forward with a signed delegation link
 ```
 
-1. **Mutual authentication.** The client sends a fresh nonce; the server must return it in a signed,
-   encrypted reply, which defeats replayed and forged handshakes.
+1. **Mutual authentication.** The client sends a fresh nonce; the server must return it in a signed
+   reply, which defeats replayed and forged handshakes. In version 4 the server signs with its own
+   identity key, the client can prove its own, and each session gets its own keys from an X25519
+   exchange; version 3 uses one secret shared within a trust domain.
 2. **Sessions.** An API key or a token from an external identity provider (OAuth2, JWKS) is
    exchanged for a session token, signed with a shared secret (HS256) or a private key (RS256).
 3. **Protected messages.** Every message in both directions is encrypted and signed over its
@@ -57,8 +59,9 @@ sequenceDiagram
 | Risk | Control |
 |---|---|
 | Unauthenticated calls to a tool server | API key or identity-provider token exchanged for a session JWT; RS256 tokens can be verified by clients but not forged |
-| Interception or alteration in transit | Per-message encryption and HMAC signatures in both directions; optional forward-secret ECDH session keys |
-| Replay of captured messages | Freshness window and single-use message identifiers |
+| Interception or alteration in transit | Per-message encryption in both directions; in version 4, keys per session and per direction, each message bound to its session, place and header |
+| One party impersonating another | Version 4: an identity key per party instead of a secret shared by all; clients pin the server's key, servers can register or require client keys |
+| Replay of captured messages | Freshness window and single-use message identifiers; in version 4, sequence numbers |
 | Insecure configuration | Refuses to start with empty, weak or publicly known secrets, or with plaintext transport to non-loopback hosts |
 | Delegated agents exceeding their mandate | Signed delegation chains in which every permission can only narrow |
 

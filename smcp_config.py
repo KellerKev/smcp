@@ -148,6 +148,18 @@ class SecurityConfig:
     # enforced. Off by default so peers that forward without a chain (older
     # nodes) still interoperate, with the client token's own scope applying.
     require_delegation_chain: bool = False
+    # SMCP 4.0 (docs/SMCP_PROTOCOL.md §10): per-party identity keys and per-session keys instead
+    # of the shared secret_key. identity_key_path is this node's Ed25519 key (hex seed file,
+    # created on first use); a server needs one to speak 4.0. A client that pins
+    # server_public_keys speaks 4.0 only, and only with a server holding one of those keys. A
+    # server checks client_public_keys ({client_id: [keys]}) when a client is listed there, and
+    # with require_client_key refuses any client that proves no key. min_protocol = "4.0" turns
+    # version 3 off (then secret_key and kdf_salt are not needed).
+    identity_key_path: Optional[str] = None
+    server_public_keys: List[str] = field(default_factory=list)
+    client_public_keys: Dict[str, List[str]] = field(default_factory=dict)
+    require_client_key: bool = False
+    min_protocol: str = "3.0"
 
 
 @dataclass
@@ -522,15 +534,23 @@ class SMCPConfig:
                 "the configured value is publicly known and lets anyone authenticate"
             )
 
-        _check_secret(self.secret_key, "secret_key", "SCP_SECRET_KEY",
-                      "derive the channel encryption/MAC keys")
+        v4_only = str(self.security.min_protocol or "3.0").split(".", 1)[0] == "4"
+        if not v4_only:
+            _check_secret(self.secret_key, "secret_key", "SCP_SECRET_KEY",
+                          "derive the channel encryption/MAC keys")
         _check_secret(self.jwt_secret, "jwt_secret", "SCP_JWT_SECRET",
                       "forge authentication tokens")
+        for k in list(self.security.server_public_keys or []) + [
+                k for ks in (self.security.client_public_keys or {}).values() for k in ks]:
+            if len(str(k)) != 64 or any(c not in "0123456789abcdefABCDEF" for c in str(k)):
+                issues.append(f"public key {str(k)[:16]!r}... is not 32 bytes of hex (Ed25519)")
 
         # v3 KDF salt: an empty salt silently falls back to the global hardcoded
         # constant, which defeats per-deployment key separation and enables
         # cross-deployment precomputation on the secret.
-        if not self.kdf_salt:
+        if v4_only:
+            pass
+        elif not self.kdf_salt:
             issues.append(
                 "kdf_salt must be set to a per-deployment value (SCP_KDF_SALT); "
                 "an empty salt falls back to a publicly-known constant"

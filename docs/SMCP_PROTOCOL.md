@@ -1,12 +1,20 @@
-# SMCP Wire Protocol (v3.0)
+# SMCP Wire Protocol (v3.0 and v4.0)
 
 This is the normative specification for the SMCP transport protocol, sufficient
 to implement an interoperable client or server in any language. The Python
 reference is `smcp_core.py`; a Rust reference lives in malgra-tunnel
 (`src/protocol.rs`). Conformance test vectors are in `tests/conformance_vectors.json`.
 
-Protocol version: **3.0**. Peers exchange `protocol_version` in the handshake; a
-mismatched **major** version is rejected (see §6).
+Protocol versions: **3.0** (§1–§9) and **4.0** (§10). Peers exchange
+`protocol_version` in the handshake; a mismatched **major** version is rejected
+(see §6).
+
+Version 3 authenticates every participant with one shared `secret_key`: whoever
+holds it can act as any participant, and every session uses the same keys. That
+suits one trust domain. Version 4 (§10) gives each party its own identity key and
+each session its own keys, and is the version to use when the parties are not one
+trust domain (an agent and a gateway run by someone else, a gateway and the tool
+servers behind it).
 
 ## 1. Message envelope
 
@@ -109,7 +117,8 @@ ERROR      -> {request_id, error, timestamp}; a signed message like any other.
 ```
 
 Version negotiation: the handshake compares the major component of
-`protocol_version`. A different major (e.g. `4.x`) is refused with an ERROR.
+`protocol_version`. A version 3 node refuses a different major with an ERROR. A
+handshake that asks for 4.0 follows §10.
 
 ## 7. Session tokens (JWT)
 
@@ -138,3 +147,122 @@ interoperates with MCP through the bridge (`smcp_mcp_bridge.py`), which adapts
 SMCP tool invocations to external MCP servers over their native transport. To
 implement a conformant peer, reproduce §2–§7 exactly and check against the
 vectors in `tests/conformance_vectors.json`.
+
+## 10. Version 4.0
+
+Version 4.0 keeps the message types, the session state machine (§6) and the
+session tokens (§7). It replaces the key schedule (§2), payload encryption (§3),
+signatures (§4) and replay rules (§5). The Python reference is `smcp_v4.py`; the
+vectors are in `tests/smcp_v4_vectors.json`. `LF` is one line feed; hex is
+lowercase.
+
+### 10.1 Keys
+
+- Each party MAY have an **identity key**, Ed25519. A server that speaks 4.0 MUST
+  have one. A client that has one proves it (§10.3).
+- Each session makes one **X25519** key pair on each side, used for that
+  handshake only and then dropped.
+- A client MUST know the server's identity key before it sends anything but the
+  hello (configured, or pinned on first use by an application that tells its
+  user). A client that pins a server key MUST NOT speak version 3 with that
+  server.
+
+### 10.2 Handshake
+
+The hello and its answer are unencrypted `handshake` envelopes with
+`"encrypted": false` and `"signature": null`.
+
+```
+client -> {"protocol_version": "4.0", "versions": ["4.0", …], "client_id": "…",
+           "nonce": "<16 bytes hex>", "eph": "<client X25519 public key, 32 bytes hex>"}
+server -> {"protocol_version": "4.0", "node_id": "…", "server_key": "<Ed25519, 32 bytes hex>",
+           "eph": "<server X25519 public key>", "nonce": "<16 bytes hex>",
+           "client_nonce": "<the client's nonce>", "sig": "<Ed25519 signature, hex>",
+           "request_id": "<id of the hello>"}
+```
+
+`client_id` and `node_id` are 1 to 128 printable ASCII characters without
+spaces. Both sides compute
+
+```
+transcript = "smcp-4" LF client_id LF client_nonce LF client_eph LF versions joined by ","
+             LF node_id LF server_nonce LF server_eph LF server_key
+sig        = Ed25519(server identity key, "smcp-4 server" LF transcript)
+shared     = X25519(own ephemeral private key, peer ephemeral public key)
+salt       = SHA-256(transcript)
+k_c2s      = HKDF-SHA256(ikm = shared, salt, info = "smcp-4 c2s", 32 bytes)
+k_s2c      = HKDF-SHA256(ikm = shared, salt, info = "smcp-4 s2c", 32 bytes)
+session_id = the first 32 hex characters of hex(salt)
+```
+
+The client MUST check that `client_nonce` is its own, that `server_key` is the
+key it expects, and that `sig` verifies, before it sends anything else. Because
+the offered versions are in the signed transcript, a version list changed in
+transit makes the signature fail.
+
+A server that does not speak 4.0 answers with an `error`. A version 3 server
+does so too (it finds no valid signature on the hello). A client MAY then fall
+back to version 3 only if it holds no pin for that server, is not configured for
+4.0 only, and has not spoken 4.0 with that server before.
+
+### 10.3 Messages
+
+Every message after the handshake, in both directions, is
+
+```json
+{"id": "…", "type": "…", "timestamp": 1767225600.0, "seq": 0,
+ "payload": {"ct": "<base64 of nonce (12 bytes) ‖ AES-256-GCM ciphertext>"},
+ "encrypted": true, "signature": null}
+```
+
+with the key of its direction (`k_c2s` from the client, `k_s2c` from the server),
+a fresh random nonce, the plaintext `canonical(payload)` (sorted keys, compact,
+UTF-8), and the associated data
+
+```
+"smcp-4 " direction LF session_id LF id LF type LF timestamp LF seq
+```
+
+where `direction` is `c2s` or `s2c`, `timestamp` is whole seconds written as an
+integer, and `seq` counts the sender's messages in the session from 0.
+
+A receiver MUST refuse a message that is not encrypted, whose `seq` is not the
+next one it expects, whose `timestamp` is not whole seconds or is more than 300
+seconds from its clock, or that does not open. A server then answers with an
+unencrypted `error` and closes the connection: a session that lost its place
+cannot continue. There is no separate signature and no flag outside the
+authenticated data.
+
+A message therefore cannot be altered, replayed, reordered, dropped without
+notice, reflected to its sender, or moved to another session.
+
+### 10.4 The client's key
+
+A client with an identity key adds two fields to the payload of its **first**
+message (normally `auth`):
+
+```
+"client_key": "<Ed25519 public key, hex>",
+"client_sig": Ed25519(client identity key, "smcp-4 client" LF transcript)
+```
+
+The server removes them before the message is handled. If it has keys registered
+for `client_id`, the key MUST be one of them; if it requires client keys, a first
+message without a valid proof is refused. A proof on a later message is refused.
+On `auth`, the server uses the `client_id` of the handshake, not one in the
+payload.
+
+### 10.5 What version 4 gives
+
+- No secret shared by all participants: holding one party's key lets you act as
+  that party only.
+- Keys per session from an exchange of keys made for it: a long-term key that
+  leaks later does not open sessions recorded before (forward secrecy).
+- The server is authenticated by its key, the client by its key when it has one
+  and by its credential (`api_key` or token, §6) in any case, inside a session
+  only that server can read.
+
+Configuration in the reference: `security.identity_key_path`,
+`security.server_public_keys` (client), `security.client_public_keys` and
+`security.require_client_key` (server), `security.min_protocol = "4.0"` to turn
+version 3 off.

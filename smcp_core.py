@@ -10,6 +10,7 @@ import uuid
 import time
 import hashlib
 import hmac
+import threading
 from typing import Dict, List, Optional, Any, Callable
 from dataclasses import dataclass
 from enum import Enum
@@ -261,6 +262,10 @@ class SMCPNode:
         # window. Maps message id -> timestamp; pruned as it grows.
         self.replay_window_seconds = 300
         self._seen_message_ids: Dict[str, float] = {}
+        # SMCP 4.0: messages arrive authenticated and opened by their session (smcp_v4.Session),
+        # and answers are sealed by it; handlers then build plain messages (see process_plain).
+        self._local = threading.local()
+        self.plain_messages = False      # a client with an SMCP 4.0 session sets this
         
     def register_capability(self, capability: Capability, handler: Callable, override: bool = False):
         """Register a tool capability.
@@ -280,6 +285,10 @@ class SMCPNode:
     
     def create_message(self, msg_type: MessageType, payload: Dict[str, Any], encrypt: bool = True) -> SMCPMessage:
         """Create a new SCP message"""
+        if self.plain_messages or getattr(self._local, "plain", False):
+            # an SMCP 4.0 answer: the session seals it, so no v3 encryption or signature here
+            return SMCPMessage(id=str(uuid.uuid4()), type=msg_type, timestamp=float(int(time.time())),
+                               payload=payload, encrypted=False)
         message = SMCPMessage(
             id=str(uuid.uuid4()),
             type=msg_type,
@@ -348,7 +357,20 @@ class SMCPNode:
             except Exception:
                 self._log_internal_error("decrypt_payload")
                 return self.create_error_response(message.id, "Decryption failed")
-        
+        return self._dispatch(message)
+
+    def process_plain(self, message: SMCPMessage) -> Optional[SMCPMessage]:
+        """Dispatch an SMCP 4.0 message, which its session has already authenticated, checked for
+        replay and opened. The answer comes back plain, for the session to seal."""
+        self._local.plain = True
+        try:
+            if message.type == MessageType.HANDSHAKE:
+                return self.create_error_response(message.id, "Handshake already complete")
+            return self._dispatch(message)
+        finally:
+            self._local.plain = False
+
+    def _dispatch(self, message: SMCPMessage) -> Optional[SMCPMessage]:
         if message.type == MessageType.HANDSHAKE:
             return self._handle_handshake(message)
         elif message.type == MessageType.AUTH:

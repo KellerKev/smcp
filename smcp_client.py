@@ -12,6 +12,7 @@ import yaml
 from dataclasses import dataclass
 
 from smcp_core import SMCPNode, MessageType, SMCPMessage
+import smcp_v4
 from smcp_config import SMCPConfig, SCPConfig
 
 
@@ -35,6 +36,16 @@ class SMCPClient:
             jwt_private_key_path=self.config.security.jwt_private_key_path,
             jwt_public_key_path=self.config.security.jwt_public_key_path,
         )
+        # SMCP 4.0: pinning the server's key means speaking 4.0 with it, and nothing else
+        sec = self.config.security
+        self.server_pins = [str(k).lower() for k in (getattr(sec, "server_public_keys", None) or [])]
+        self.identity = (smcp_v4.load_or_create_identity(sec.identity_key_path)
+                         if getattr(sec, "identity_key_path", None) else None)
+        if str(getattr(sec, "min_protocol", "3.0") or "3.0").split(".", 1)[0] == "4" and not self.server_pins:
+            raise ValueError("SMCP 4.0 needs security.server_public_keys: the server's key must be "
+                             "known to authenticate it")
+        self.session = None
+        self._v4 = None
         self.websocket = None
         self.auth_token = None
         self.capabilities = {}
@@ -76,9 +87,25 @@ class SMCPClient:
         self.connected = False
         print("✓ Disconnected from SCP server")
     
+    async def _handshake_v4(self):
+        """SMCP 4.0: X25519 session keys, the server's identity key checked against the pin."""
+        hs = smcp_v4.ClientHandshake(self.config.node_id, identity=self.identity)
+        hello = smcp_v4.plain_envelope("handshake", hs.hello())
+        await self.websocket.send(json.dumps(hello))
+        reply = json.loads(await self.websocket.recv())
+        if not isinstance(reply, dict) or reply.get("type") != "handshake":
+            err = (reply.get("payload") or {}).get("error") if isinstance(reply, dict) else None
+            raise Exception(f"SMCP 4.0 handshake refused: {err or 'unexpected reply'}")
+        self.session = hs.finish(reply.get("payload") or {}, pinned_server_keys=self.server_pins)
+        self._v4 = hs
+        self.node.plain_messages = True                       # the session encrypts from now on
+        print("✓ Handshake complete (SMCP 4.0)")
+
     async def _handshake(self):
         """Perform handshake with mutual auth: send a fresh nonce the server must echo in a signed
         response (server->client authentication)."""
+        if self.server_pins:
+            return await self._handshake_v4()
         import secrets as _secrets
         nonce = _secrets.token_hex(16)
         message = self.node.create_message(MessageType.HANDSHAKE, {
@@ -169,6 +196,8 @@ class SMCPClient:
     async def _send_message(self, message: SMCPMessage) -> Dict[str, Any]:
         """Send message and get response. Mutual auth: verify the server's payload-bound signature
         on every reply (rejects unsigned/forged responses)."""
+        if self.session is not None:
+            return await self._send_v4(message)
         await self.websocket.send(json.dumps(message.to_dict()))
         response_data = await self.websocket.recv()
         response = json.loads(response_data)
@@ -191,6 +220,22 @@ class SMCPClient:
             raise Exception("server reply answers another request")
         return response
     
+    async def _send_v4(self, message: SMCPMessage) -> Dict[str, Any]:
+        """SMCP 4.0: seal with the session, open the answer in its place. Messages are created
+        unencrypted (see create), the session encrypts them."""
+        payload = dict(message.payload or {})
+        if self.session.send_seq == 0:
+            payload.update(self._v4.proof(self.session))     # the client's key, proven once
+        await self.websocket.send(json.dumps(self.session.wrap(message.type.value, payload, msg_id=message.id)))
+        raw = json.loads(await self.websocket.recv())
+        if isinstance(raw, dict) and raw.get("encrypted") is False and raw.get("type") == "error":
+            raise Exception(f"server refused the message: {(raw.get('payload') or {}).get('error')}")
+        _, msg_type, opened = self.session.unwrap(raw)
+        answered = opened.get("request_id")
+        if answered not in (None, "", message.id):
+            raise Exception("server reply answers another request")
+        return {"id": raw.get("id"), "type": msg_type, "payload": opened, "encrypted": False}
+
     def list_capabilities(self) -> Dict[str, Any]:
         """List available capabilities"""
         return self.capabilities

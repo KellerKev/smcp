@@ -38,6 +38,7 @@ testpaths = ["tests"]
 # and installed. Demos, connectors, and experimental modules are not packaged.
 py-modules = [
     "smcp_core",
+    "smcp_v4",
     "smcp_config",
     "smcp_server",
     "smcp_client",

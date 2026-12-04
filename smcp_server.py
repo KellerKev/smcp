@@ -13,6 +13,7 @@ import requests
 from datetime import datetime
 
 from smcp_core import SMCPNode, MessageType, SMCPMessage, Capability
+import smcp_v4
 from smcp_config import SMCPConfig
 
 
@@ -40,6 +41,13 @@ class SMCPServer:
             jwt_private_key_path=self.config.security.jwt_private_key_path,
             jwt_public_key_path=self.config.security.jwt_public_key_path,
         )
+        # SMCP 4.0: the node's identity key (created on first use); without one, 4.0 is not offered.
+        sec = self.config.security
+        self.identity = (smcp_v4.load_or_create_identity(sec.identity_key_path)
+                         if getattr(sec, "identity_key_path", None) else None)
+        self.v4_only = str(getattr(sec, "min_protocol", "3.0") or "3.0").split(".", 1)[0] == "4"
+        if self.v4_only and self.identity is None:
+            raise ValueError("min_protocol 4.0 needs security.identity_key_path (the server's identity key)")
         self.connections = {}
         self._rate_windows = {}  # client_addr -> list[request timestamps]
         self.running = False
@@ -165,6 +173,32 @@ class SMCPServer:
         window.append(now)
         return True
 
+    def v4_hello(self, envelope: dict):
+        """Answer an SMCP 4.0 hello: (the envelope to send, the session or None)."""
+        if self.identity is None:
+            return smcp_v4.plain_envelope("error", {"error": "This node does not speak SMCP 4.0"}), None
+        try:
+            answer, session = smcp_v4.server_answer(self.identity, self.node.node_id, envelope.get("payload"))
+        except smcp_v4.V4Error as e:
+            return smcp_v4.plain_envelope("error", {"error": f"Handshake refused: {e}"}), None
+        answer["request_id"] = str(envelope.get("id") or "")
+        return smcp_v4.plain_envelope("handshake", answer), session
+
+    def v4_open(self, session, envelope: dict) -> SMCPMessage:
+        """Open a message of an SMCP 4.0 session into the node's message form (raises V4Error)."""
+        msg_id, msg_type, payload = session.unwrap(envelope)
+        sec = self.config.security
+        payload = session.verify_client(payload, pinned=(sec.client_public_keys or {}).get(session.client_id),
+                                        require=bool(sec.require_client_key))
+        if msg_type == MessageType.AUTH.value:
+            payload["client_id"] = session.client_id        # the id the handshake bound
+        try:
+            mtype = MessageType(msg_type)
+        except ValueError:
+            raise smcp_v4.V4Error(f"unknown message type {msg_type!r}")
+        return SMCPMessage(id=msg_id, type=mtype, timestamp=float(envelope.get("timestamp")),
+                           payload=payload, encrypted=False)
+
     async def handle_client(self, websocket):
         """Handle client connection"""
         client_addr = f"{websocket.remote_address[0]}:{websocket.remote_address[1]}"
@@ -182,10 +216,27 @@ class SMCPServer:
 
         self.connections[client_addr] = websocket
         self.logger.info(f"✓ Client connected: {client_addr}")
+        session = None          # an SMCP 4.0 session, once the client asked for one
 
         try:
             async for raw_message in websocket:
                 try:
+                    if session is not None:
+                        # SMCP 4.0: every message opens in the session, or the connection ends
+                        if not self._allow_request(client_ip):
+                            await websocket.send(json.dumps(session.wrap("error", {"error": "Rate limit exceeded"})))
+                            continue
+                        try:
+                            message = self.v4_open(session, json.loads(raw_message))
+                        except (smcp_v4.V4Error, ValueError, TypeError) as e:
+                            await websocket.send(json.dumps(smcp_v4.plain_envelope("error", {"error": str(e)})))
+                            await websocket.close(code=1008, reason="SMCP 4.0 message refused")
+                            break
+                        response = await asyncio.get_running_loop().run_in_executor(
+                            None, self.node.process_plain, message)
+                        if response:
+                            await websocket.send(json.dumps(session.wrap(response.type.value, response.payload)))
+                        continue
                     # Per-client rate limiting (keyed on IP, see above).
                     if not self._allow_request(client_ip):
                         # Send a properly signed protocol error the client can
@@ -197,6 +248,15 @@ class SMCPServer:
 
                     # Parse message
                     message_data = json.loads(raw_message)
+                    if smcp_v4.is_v4_hello(message_data):
+                        reply, session = self.v4_hello(message_data)
+                        await websocket.send(json.dumps(reply))
+                        continue
+                    if self.v4_only:
+                        await websocket.send(json.dumps(smcp_v4.plain_envelope(
+                            "error", {"error": "This node requires SMCP 4.0"})))
+                        await websocket.close(code=1008, reason="SMCP 4.0 required")
+                        break
                     message = SMCPMessage.from_dict(message_data)
 
                     # Process message. Tool handlers are synchronous and may

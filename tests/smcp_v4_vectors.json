@@ -1,0 +1,92 @@
+{
+  "description": "SMCP 4.0 (docs/SMCP_PROTOCOL.md §10) with every value fixed. Test-only keys. Nonces are fixed here for reproducibility; real ones are random and never reused.",
+  "keys": {
+    "server_identity_seed_hex": "32e5c44862b61610b6c2a2372ba4a2aabdc2ec9fd204b02a9d86cbef5936acf6",
+    "server_key": "0279bbc95439e0a46ed4ff1e1fd2afbec42767570954f695d2e7ff4f1a9ceafd",
+    "client_identity_seed_hex": "f1d0be8e70efd156234577d4730b5f27a6dd5841dab9c492dca1c323d19234ca",
+    "client_key": "a7f085b56b490e64c1ed2b73eb8d7b93cfe31645242400dc87d4e63914292759",
+    "client_ephemeral_private_hex": "03b6da48215638ca60f744d2e22f8e77bec57684bd46a48aac53ab7b46193058",
+    "server_ephemeral_private_hex": "d6f1a29f838ff5f0098cc7d7f8a6e0c6b48c5ded16c56d0c9c9d41813cf7782b"
+  },
+  "hello": {
+    "protocol_version": "4.0",
+    "versions": [
+      "4.0",
+      "3.0"
+    ],
+    "client_id": "agent-1",
+    "nonce": "21b7dbea6a740afb7f7b31f9b68c5b64",
+    "eph": "2483aefc19f3593cba0ad1bae39e016c3bb4ae715c89908a0663ed5eff6e9160"
+  },
+  "answer": {
+    "protocol_version": "4.0",
+    "node_id": "gateway-1",
+    "server_key": "0279bbc95439e0a46ed4ff1e1fd2afbec42767570954f695d2e7ff4f1a9ceafd",
+    "eph": "d346091e3b1e893dc2471d2785d3702e0ba7453b01bd78180fe4982c3fd2b77c",
+    "nonce": "206a181e2cea3f8bbca577122cb873da",
+    "client_nonce": "21b7dbea6a740afb7f7b31f9b68c5b64",
+    "sig": "e81a4d249b9a906e79408eef76bd764475bae6a84b995f4dd5e84aeb73f24f5338cebfba5c25d9f626bdf94e13e329c43abf2788a971903fc16a4d00929b040a"
+  },
+  "transcript": "smcp-4\nagent-1\n21b7dbea6a740afb7f7b31f9b68c5b64\n2483aefc19f3593cba0ad1bae39e016c3bb4ae715c89908a0663ed5eff6e9160\n4.0,3.0\ngateway-1\n206a181e2cea3f8bbca577122cb873da\nd346091e3b1e893dc2471d2785d3702e0ba7453b01bd78180fe4982c3fd2b77c\n0279bbc95439e0a46ed4ff1e1fd2afbec42767570954f695d2e7ff4f1a9ceafd",
+  "server_signed": "smcp-4 server\nsmcp-4\nagent-1\n21b7dbea6a740afb7f7b31f9b68c5b64\n2483aefc19f3593cba0ad1bae39e016c3bb4ae715c89908a0663ed5eff6e9160\n4.0,3.0\ngateway-1\n206a181e2cea3f8bbca577122cb873da\nd346091e3b1e893dc2471d2785d3702e0ba7453b01bd78180fe4982c3fd2b77c\n0279bbc95439e0a46ed4ff1e1fd2afbec42767570954f695d2e7ff4f1a9ceafd",
+  "client_signed": "smcp-4 client\nsmcp-4\nagent-1\n21b7dbea6a740afb7f7b31f9b68c5b64\n2483aefc19f3593cba0ad1bae39e016c3bb4ae715c89908a0663ed5eff6e9160\n4.0,3.0\ngateway-1\n206a181e2cea3f8bbca577122cb873da\nd346091e3b1e893dc2471d2785d3702e0ba7453b01bd78180fe4982c3fd2b77c\n0279bbc95439e0a46ed4ff1e1fd2afbec42767570954f695d2e7ff4f1a9ceafd",
+  "shared_secret_hex": "a4b171f24b121b202cb7cd7db1fae58574e9b7eb1010b2569e8dee31e0584434",
+  "salt_hex": "2b8c91d799ac24d0fc293230ba28b789541174261dd4c2c6d31337d0423f9ecc",
+  "k_c2s_hex": "08a7a3419fbc5ae916df06049134f881989bb2b9d84a8014e0889fc8b1e67b2e",
+  "k_s2c_hex": "4d18431385f155810ed222a7e5c176c584a3253a28ef518a617883cd295453b3",
+  "session_id": "2b8c91d799ac24d0fc293230ba28b789",
+  "client_proof": {
+    "client_key": "a7f085b56b490e64c1ed2b73eb8d7b93cfe31645242400dc87d4e63914292759",
+    "client_sig": "2ca92686a922b1b234acc1160048e8608e5fdeef05b49a58cad8d53e08ac60c89ca8c0a1cc1c0adbd157b3fb188f119cb4f042b86293d1fc78ac3edc4f63c90b"
+  },
+  "messages": [
+    {
+      "direction": "c2s",
+      "plaintext": "{\"api_key\":\"test-only-api-key\",\"client_key\":\"a7f085b56b490e64c1ed2b73eb8d7b93cfe31645242400dc87d4e63914292759\",\"client_sig\":\"2ca92686a922b1b234acc1160048e8608e5fdeef05b49a58cad8d53e08ac60c89ca8c0a1cc1c0adbd157b3fb188f119cb4f042b86293d1fc78ac3edc4f63c90b\"}",
+      "aad": "smcp-4 c2s\n2b8c91d799ac24d0fc293230ba28b789\nmsg-0001\nauth\n1767225600\n0",
+      "envelope": {
+        "id": "msg-0001",
+        "type": "auth",
+        "timestamp": 1767225600.0,
+        "seq": 0,
+        "payload": {
+          "ct": "cy1KwueXJdkPRG/R8kGtIa/Fm/cfyLRPDIFdxlilkqNT3ToWYG+CBET84A3sogh1y+s9VhaUIKcPcsZj6gerG8ceDPJhTzBiBOK/iXH8enlRkiZcmFA7u2SxUT+xtWHoW+d2BGfnH2A+zwnJ5J+MBfwFoZEx9nY1nrsoYJuT7J5eiWUdJOte0PXAKC8zaTHCOS4OJzQdlbd72c2cmpIkRfRTw82lSQ67oQIJXJpE7g35LtCDeKE9ZiPnHJ5RNTnbOR8r7Ea1B3+iCZlLIc3nWkXvf9ZpqGHRfVwAxjcE/CpBi1YI7LFKtNWOQEKSoo2DSbDNpTLi+6Z1qJkwX2yXunJpS/3RNHhorwZ8lcIHKFc341wl/i0dIp1Hlw=="
+        },
+        "encrypted": true,
+        "signature": null
+      }
+    },
+    {
+      "direction": "s2c",
+      "plaintext": "{\"request_id\":\"msg-0001\",\"status\":\"success\",\"token\":\"test-only-session-token\"}",
+      "aad": "smcp-4 s2c\n2b8c91d799ac24d0fc293230ba28b789\nmsg-0002\nauth\n1767225601\n0",
+      "envelope": {
+        "id": "msg-0002",
+        "type": "auth",
+        "timestamp": 1767225601.0,
+        "seq": 0,
+        "payload": {
+          "ct": "3J0gwa31nB/CzT8jG+BhWAqab9kfDVg3WhYfNQCYSpNCDuagRYKWrQdOJ5WNTfp5Ts3VLWdN1CV3yGGv3hy2BuxWx+f0zIRGdl10Ewa3ghnWVd5en57ZJZRgDimK9j03oDbpYpc+6uDjMw=="
+        },
+        "encrypted": true,
+        "signature": null
+      }
+    },
+    {
+      "direction": "c2s",
+      "plaintext": "{\"parameters\":{\"a\":2,\"b\":3,\"operation\":\"add\"},\"token\":\"test-only-session-token\",\"tool_name\":\"calculator\"}",
+      "aad": "smcp-4 c2s\n2b8c91d799ac24d0fc293230ba28b789\nmsg-0003\ntool_invoke\n1767225602\n1",
+      "envelope": {
+        "id": "msg-0003",
+        "type": "tool_invoke",
+        "timestamp": 1767225602.0,
+        "seq": 1,
+        "payload": {
+          "ct": "2emPIni1cQ/XZWZDXmA51Gug+2VBA+VM5YRVF5jxK7m9QTPYr3KMirPKMtNSqqweg3oGLwpq7OdORrPzdNBKZIQTmNYPZ/CpvT7urlmV+gqlnia6ZKgr+8dwgvx9KaJA/gd67PbsiVLPShZa9QibLGGMOkCtAMifbd+bKrDEIAsMKCSSlg=="
+        },
+        "encrypted": true,
+        "signature": null
+      }
+    }
+  ]
+}
