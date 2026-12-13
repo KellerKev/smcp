@@ -266,6 +266,33 @@ class SMCPNode:
         # and answers are sealed by it; handlers then build plain messages (see process_plain).
         self._local = threading.local()
         self.plain_messages = False      # a client with an SMCP 4.0 session sets this
+        # Optional async dispatch (see set_async_dispatch): message types answered by a
+        # coroutine on the server's event loop instead of the synchronous handlers.
+        self.async_dispatch = None
+        self.async_dispatch_types: frozenset = frozenset()
+
+    def set_async_dispatch(self, handler, types=None) -> None:
+        """Answer some message types with a coroutine on the server's event loop.
+
+        ``handler(message, plain) -> SMCPMessage | None`` is awaited for every message of
+        ``types`` (default: AUTH, CAPABILITY_DISCOVERY, TOOL_INVOKE) once the library has
+        checked it: on SMCP 3 the signature, freshness, replay and decryption; on SMCP 4.0 the
+        session opened it. ``plain`` is True for SMCP 4.0, whose session seals the answer;
+        build answers with ``create_message(..., plain=plain)`` /
+        ``create_error_response(..., plain=plain)``. Other types keep the synchronous path.
+        ``set_async_dispatch(None)`` turns it off. A handshake is never handed over."""
+        if handler is None:
+            self.async_dispatch, self.async_dispatch_types = None, frozenset()
+            return
+        if types is None:
+            types = (MessageType.AUTH, MessageType.CAPABILITY_DISCOVERY, MessageType.TOOL_INVOKE)
+        types = frozenset(MessageType(t) for t in types)
+        if MessageType.HANDSHAKE in types:
+            raise ValueError("the handshake stays with the library")
+        self.async_dispatch, self.async_dispatch_types = handler, types
+
+    def wants_async(self, message: "SMCPMessage") -> bool:
+        return self.async_dispatch is not None and message.type in self.async_dispatch_types
         
     def register_capability(self, capability: Capability, handler: Callable, override: bool = False):
         """Register a tool capability.
@@ -283,9 +310,13 @@ class SMCPNode:
         self.capabilities[capability.name] = capability
         self.tool_handlers[capability.name] = handler
     
-    def create_message(self, msg_type: MessageType, payload: Dict[str, Any], encrypt: bool = True) -> SMCPMessage:
-        """Create a new SCP message"""
-        if self.plain_messages or getattr(self._local, "plain", False):
+    def create_message(self, msg_type: MessageType, payload: Dict[str, Any], encrypt: bool = True,
+                       plain: Optional[bool] = None) -> SMCPMessage:
+        """Create a new SCP message. ``plain``: an SMCP 4.0 answer, sealed by its session (by
+        default: whether the message being handled in this thread came in one)."""
+        if plain is None:
+            plain = self.plain_messages or getattr(self._local, "plain", False)
+        if plain:
             # an SMCP 4.0 answer: the session seals it, so no v3 encryption or signature here
             return SMCPMessage(id=str(uuid.uuid4()), type=msg_type, timestamp=float(int(time.time())),
                                payload=payload, encrypted=False)
@@ -324,12 +355,20 @@ class SMCPNode:
 
     def process_message(self, message: SMCPMessage) -> Optional[SMCPMessage]:
         """Process incoming message"""
+        opened, error = self.open_message(message)
+        if error is not None:
+            return error
+        return self._dispatch(opened)
+
+    def open_message(self, message: SMCPMessage):
+        """Check an SMCP 3 message (signature, freshness, replay, the encrypted flag) and
+        decrypt it: ``(message, None)``, or ``(None, error response)``."""
         if not self.security.verify_signature(message):
-            return self.create_error_response(message.id, "Invalid signature")
+            return None, self.create_error_response(message.id, "Invalid signature")
 
         # Reject stale or replayed messages before doing any further work.
         if not self._check_and_record_replay(message):
-            return self.create_error_response(message.id, "Stale or replayed message rejected")
+            return None, self.create_error_response(message.id, "Stale or replayed message rejected")
 
         # The `encrypted` boolean is not itself covered by the HMAC (the v3
         # signature — fixed for cross-language interop — spans id/type/ts/payload
@@ -341,11 +380,11 @@ class SMCPNode:
         payload = message.payload if isinstance(message.payload, dict) else {}
         has_ciphertext = "encrypted_data" in payload
         if has_ciphertext and not message.encrypted:
-            return self.create_error_response(
+            return None, self.create_error_response(
                 message.id, "Encrypted flag does not match payload"
             )
         if message.encrypted and payload and not has_ciphertext:
-            return self.create_error_response(
+            return None, self.create_error_response(
                 message.id, "Encrypted flag does not match payload"
             )
 
@@ -356,8 +395,8 @@ class SMCPNode:
                 )
             except Exception:
                 self._log_internal_error("decrypt_payload")
-                return self.create_error_response(message.id, "Decryption failed")
-        return self._dispatch(message)
+                return None, self.create_error_response(message.id, "Decryption failed")
+        return message, None
 
     def process_plain(self, message: SMCPMessage) -> Optional[SMCPMessage]:
         """Dispatch an SMCP 4.0 message, which its session has already authenticated, checked for
@@ -633,10 +672,11 @@ class SMCPNode:
         payload = self.security.verify_jwt(token)
         return payload and permission in payload.get("permissions", [])
     
-    def create_error_response(self, request_id: str, error_message: str) -> SMCPMessage:
+    def create_error_response(self, request_id: str, error_message: str,
+                              plain: Optional[bool] = None) -> SMCPMessage:
         """Create error response"""
         return self.create_message(MessageType.ERROR, {
             "request_id": request_id,
             "error": error_message,
             "timestamp": time.time()
-        })
+        }, plain=plain)

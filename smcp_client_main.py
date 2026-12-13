@@ -278,7 +278,7 @@ def main(config, create_config, node_id, server_url, api_key, timeout, retries,
         )
         
         # Validate configuration
-        issues = scp_config.validate()
+        issues = scp_config.validate(role="client")
         if issues:
             click.echo("❌ Configuration validation failed:", err=True)
             for issue in issues:

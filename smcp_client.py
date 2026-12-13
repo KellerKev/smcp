@@ -23,7 +23,7 @@ class SMCPClient:
         self.config = config or SMCPConfig()
         # Fail closed: a client with empty/weak/known secrets cannot establish a
         # trustworthy channel, so refuse rather than connect insecurely.
-        issues = self.config.validate()
+        issues = self.config.validate(role="client")
         if issues:
             raise ValueError(
                 "Refusing to create SMCPClient with an insecure configuration:\n  - "

@@ -7,7 +7,7 @@ import asyncio
 import json
 import logging
 import websockets
-from typing import Dict, Any, Callable
+from typing import Dict, Any, Callable, Optional
 import platform
 import requests
 from datetime import datetime
@@ -25,7 +25,7 @@ class SMCPServer:
         # Fail closed: never start a server with empty/weak/known secrets, even
         # when constructed directly (the CLI enforces this too, but the library
         # path must not be a way around it).
-        issues = self.config.validate()
+        issues = self.config.validate(role="server")
         if issues:
             raise ValueError(
                 "Refusing to start SMCPServer with an insecure configuration:\n  - "
@@ -199,6 +199,28 @@ class SMCPServer:
         return SMCPMessage(id=msg_id, type=mtype, timestamp=float(envelope.get("timestamp")),
                            payload=payload, encrypted=False)
 
+    async def dispatch(self, message: SMCPMessage, *, plain: bool) -> Optional[SMCPMessage]:
+        """The answer to one message: checked and opened by the library (SMCP 3 here; SMCP 4.0
+        by its session already), then handed to the node's async dispatch when it takes this
+        type (``SMCPNode.set_async_dispatch``), else to the synchronous handlers in a worker
+        thread (they may block)."""
+        loop = asyncio.get_running_loop()
+        node = self.node
+        if plain:
+            if message.type == MessageType.HANDSHAKE or not node.wants_async(message):
+                return await loop.run_in_executor(None, node.process_plain, message)
+        elif not node.wants_async(message):
+            return await loop.run_in_executor(None, node.process_message, message)
+        else:
+            message, error = await loop.run_in_executor(None, node.open_message, message)
+            if error is not None:
+                return error
+        try:
+            return await node.async_dispatch(message, plain)
+        except Exception:
+            self.logger.exception("async dispatch of %s failed", message.type.value)
+            return node.create_error_response(message.id, "Message processing failed", plain=plain)
+
     async def handle_client(self, websocket):
         """Handle client connection"""
         client_addr = f"{websocket.remote_address[0]}:{websocket.remote_address[1]}"
@@ -232,8 +254,7 @@ class SMCPServer:
                             await websocket.send(json.dumps(smcp_v4.plain_envelope("error", {"error": str(e)})))
                             await websocket.close(code=1008, reason="SMCP 4.0 message refused")
                             break
-                        response = await asyncio.get_running_loop().run_in_executor(
-                            None, self.node.process_plain, message)
+                        response = await self.dispatch(message, plain=True)
                         if response:
                             await websocket.send(json.dumps(session.wrap(response.type.value, response.payload)))
                         continue
@@ -265,9 +286,7 @@ class SMCPServer:
                     # freezes the whole event loop: every other connection, all
                     # responses, and the ping/pong keepalives stall until it
                     # returns. Offloading keeps the server responsive.
-                    response = await asyncio.get_running_loop().run_in_executor(
-                        None, self.node.process_message, message
-                    )
+                    response = await self.dispatch(message, plain=False)
 
                     # Send response
                     if response:

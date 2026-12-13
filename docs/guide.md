@@ -95,7 +95,11 @@ Choose per deployment — the same tools, a stronger posture as you need it:
 
 Regardless of mode, the security layer is **fail-closed**: `SMCPConfig.validate()` rejects empty,
 too-short, placeholder, or publicly-known secrets, and both `SMCPServer` and `SMCPClient` refuse to
-start if validation fails.
+start if validation fails. `validate(role="client")` and `validate(role="server")` ask only for what
+that role uses: a client never needs `jwt_secret` (only a server signs session tokens), an SMCP 4.0
+client (pinned `server_public_keys` or `min_protocol = "4.0"`) needs no shared `secret_key` or
+`kdf_salt`, and a server needs no `server_url`, nor a `jwt_secret` when it signs with RS256.
+`SMCPServer` and `SMCPClient` check their own role; `validate()` without one checks everything.
 
 ### 🔑 Asymmetric tokens (RS256)
 
@@ -358,6 +362,32 @@ result = await client.invoke_tool("calculator", operation="add", a=15, b=27)
 
 await client.disconnect()
 ```
+
+An SMCP 4.0 client needs only the API key and the server's public key:
+`SMCPConfig(server_url=..., api_key=..., security=SecurityConfig(server_public_keys=[...]))`.
+`security.identity_key_path` is made on first use, with its directory (owner only).
+
+### Handlers that await (embedding the server)
+
+Tool handlers are synchronous and run in a worker thread. An application whose handlers await
+(a database, an async plugin) registers a coroutine for the message types it answers itself:
+
+```python
+from smcp_core import MessageType
+
+async def handle(message, plain):
+    # the library has checked the message already: signature, freshness, replay and decryption
+    # (SMCP 3), or its SMCP 4.0 session opened it. plain=True: the session seals the answer.
+    result = await my_tools.call(message.payload["tool_name"], message.payload.get("parameters", {}))
+    return server.node.create_message(MessageType.TOOL_RESPONSE, {
+        "tool_name": message.payload["tool_name"], "result": result, "status": "success",
+        "request_id": message.id}, plain=plain)
+
+server.node.set_async_dispatch(handle, types=[MessageType.TOOL_INVOKE])
+```
+
+It runs on the server's event loop; other types keep the synchronous handlers. The handshake is
+never handed over. An exception in the handler is answered with an error, and logged.
 
 ## 📁 Project Structure
 

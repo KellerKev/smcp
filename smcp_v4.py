@@ -64,14 +64,21 @@ def identity_from_hex(seed_hex: str) -> Ed25519PrivateKey:
 
 
 def load_or_create_identity(path: str) -> Ed25519PrivateKey:
-    """Load an identity key file (hex seed), or make one, readable by its owner only."""
+    """Load an identity key file (hex seed), or make one, readable by its owner only. A missing
+    directory is made too (owner only); two processes making the key at once get the same one."""
     if os.path.exists(path):
         with open(path, encoding="utf-8") as f:
             return identity_from_hex(f.read())
+    parent = os.path.dirname(os.path.abspath(path))
+    os.makedirs(parent, mode=0o700, exist_ok=True)
     key = Ed25519PrivateKey.generate()
     seed = key.private_bytes(serialization.Encoding.Raw, serialization.PrivateFormat.Raw,
                              serialization.NoEncryption())
-    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    except FileExistsError:  # made by another process in the meantime: use that one
+        with open(path, encoding="utf-8") as f:
+            return identity_from_hex(f.read())
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(seed.hex() + "\n")
     return key

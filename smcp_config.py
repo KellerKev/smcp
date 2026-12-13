@@ -472,14 +472,23 @@ class SMCPConfig:
         else:
             raise ValueError(f"Unsupported format: {format}")
     
-    def validate(self) -> List[str]:
-        """Validate configuration and return list of issues"""
+    def validate(self, role: Optional[str] = None) -> List[str]:
+        """Validate configuration and return list of issues.
+
+        ``role`` says what the configuration is for, so nothing is demanded that the role never
+        uses: ``"client"`` needs no ``jwt_secret`` (only a server signs session tokens), and an
+        SMCP 4.0 client (``min_protocol = "4.0"`` or pinned ``server_public_keys``) needs no
+        shared ``secret_key`` or ``kdf_salt`` either; ``"server"`` needs no ``server_url``, and
+        no ``jwt_secret`` when it signs tokens with RS256 from ``jwt_private_key_path``.
+        ``None`` checks everything, as before."""
+        if role not in (None, "client", "server"):
+            raise ValueError("role is 'client', 'server' or None")
         issues = []
         
         if not self.node_id:
             issues.append("node_id cannot be empty")
         
-        if not self.server_url:
+        if not self.server_url and role != "server":
             issues.append("server_url cannot be empty")
         
         # Every credential-shaped string that has ever been published in this
@@ -535,11 +544,16 @@ class SMCPConfig:
             )
 
         v4_only = str(self.security.min_protocol or "3.0").split(".", 1)[0] == "4"
+        if role == "client" and self.security.server_public_keys:
+            v4_only = True  # a client that pins a server key speaks 4.0 and nothing else
         if not v4_only:
             _check_secret(self.secret_key, "secret_key", "SCP_SECRET_KEY",
                           "derive the channel encryption/MAC keys")
-        _check_secret(self.jwt_secret, "jwt_secret", "SCP_JWT_SECRET",
-                      "forge authentication tokens")
+        rs256_signer = (str(self.security.jwt_algorithm or "").upper() == "RS256"
+                        and bool(self.security.jwt_private_key_path))
+        if role != "client" and not (role == "server" and rs256_signer):
+            _check_secret(self.jwt_secret, "jwt_secret", "SCP_JWT_SECRET",
+                          "forge authentication tokens")
         for k in list(self.security.server_public_keys or []) + [
                 k for ks in (self.security.client_public_keys or {}).values() for k in ks]:
             if len(str(k)) != 64 or any(c not in "0123456789abcdefABCDEF" for c in str(k)):
