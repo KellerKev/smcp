@@ -37,8 +37,10 @@ import inspect
 import itertools
 import json
 import logging
+import os
 import queue
 import subprocess
+import sys
 import threading
 import time
 from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
@@ -55,6 +57,20 @@ from smcp_mcp_protocol import (
 ElicitHandler = Callable[[Dict[str, Any], Dict[str, Any]], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]
 # what a transport calls with a legacy server's request to the client; returns the answer
 ServerRequestHandler = Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]
+
+
+# What a stdio server inherits by default: the variables the official MCP Python SDK passes.
+_DEFAULT_ENV_POSIX = ("HOME", "LOGNAME", "PATH", "SHELL", "TERM", "USER")
+_DEFAULT_ENV_WINDOWS = ("APPDATA", "HOMEDRIVE", "HOMEPATH", "LOCALAPPDATA", "PATH", "PATHEXT",
+                        "PROCESSOR_ARCHITECTURE", "SYSTEMDRIVE", "SYSTEMROOT", "TEMP", "USERNAME",
+                        "USERPROFILE")
+
+
+def default_environment() -> Dict[str, str]:
+    """The minimal environment a stdio server gets, so the node's own secrets are not handed to
+    a third-party process. A value starting with "()" is a shell function and is left out."""
+    names = _DEFAULT_ENV_WINDOWS if sys.platform == "win32" else _DEFAULT_ENV_POSIX
+    return {n: v for n in names if (v := os.environ.get(n)) is not None and not v.startswith("()")}
 
 
 def _default_answer(msg: Dict[str, Any]) -> Dict[str, Any]:
@@ -178,44 +194,99 @@ class HTTPTransport:
 
 
 class StdioTransport:
-    """A child process speaking MCP over stdio. Blocking pipes run in a worker thread, so any
-    event loop can use the transport."""
+    """A child process speaking MCP over stdio, started on first use and kept for the
+    transport's lifetime. Blocking pipes run in a worker thread, so any event loop can use the
+    transport (the bridge calls each tool from a fresh ``asyncio.run``).
+
+    The child gets a minimal environment (``default_environment``) plus ``env``; with
+    ``inherit_env`` it gets this process's whole environment instead. Its stderr is logged at
+    debug level (it must be read, or a chatty server blocks once the pipe fills). A server that
+    dies is not started again behind the client's back, which would skip the handshake: every
+    later request fails at once, until ``close()``.
+
+    The hop is a pipe to a child on the same machine: nothing crosses a network, so there is no
+    transport to encrypt and no bearer token to send. Authorization, consent, output filtering
+    and audit happen on the SMCP side before a call reaches the pipe."""
 
     def __init__(self, command: Sequence[str], env: Optional[Dict[str, str]] = None,
-                 timeout: float = 30.0, cwd: Optional[str] = None):
+                 timeout: float = 30.0, cwd: Optional[str] = None, *, inherit_env: bool = False,
+                 name: Optional[str] = None):
+        if not command:
+            raise ValueError("a stdio MCP server needs a command to run")
         self.command = list(command)
-        self.env = env
+        self.env = dict(env or {})
+        self.inherit_env = inherit_env
         self.cwd = cwd
         self.timeout = timeout
+        self.name = name or self.command[0]
         self._proc: Optional[subprocess.Popen] = None
         self._lines: "queue.Queue" = queue.Queue()
         self._lock = threading.Lock()
+        self._write_lock = threading.Lock()          # the exchange and the reader both write
+        self._ended: Optional[str] = None           # why the started server is gone
         self.on_server_request: Optional[ServerRequestHandler] = None   # set by MCPClient
 
+    @property
+    def closed(self) -> bool:
+        return self._ended is not None
+
     def _start(self) -> subprocess.Popen:
-        if self._proc is None or self._proc.poll() is not None:
-            self._proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                                          stderr=subprocess.DEVNULL, env=self.env, cwd=self.cwd,
-                                          text=True, encoding="utf-8", bufsize=1)
+        if self._ended is not None:
+            raise TransportError(f"{self.name} is not running ({self._ended})")
+        if self._proc is None:
+            child_env = dict(os.environ) if self.inherit_env else default_environment()
+            child_env.update(self.env)
+            try:
+                self._proc = subprocess.Popen(self.command, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                              stderr=subprocess.PIPE, env=child_env, cwd=self.cwd,
+                                              text=True, encoding="utf-8", bufsize=1)
+            except OSError as e:
+                raise TransportError(f"cannot start {self.name}: {e}") from None
             self._lines = queue.Queue()
-            threading.Thread(target=self._read, args=(self._proc, self._lines), daemon=True).start()
+            threading.Thread(target=self._read, args=(self._proc, self._lines), daemon=True,
+                             name=f"mcp-stdio-out:{self.name}").start()
+            threading.Thread(target=self._drain, args=(self._proc, self.name), daemon=True,
+                             name=f"mcp-stdio-err:{self.name}").start()
         return self._proc
 
-    @staticmethod
-    def _read(proc: subprocess.Popen, lines: "queue.Queue") -> None:
+    def _read(self, proc: subprocess.Popen, lines: "queue.Queue") -> None:
+        """Hand the server's lines to the exchange. A request the server makes that needs no
+        handler (ping, and what this client never offers) is answered at once, also between
+        calls; elicitation waits for the open call, whose loop runs the handler."""
         for line in proc.stdout:
+            try:
+                msg = json.loads(line)
+            except ValueError:
+                msg = None
+            if (isinstance(msg, dict) and "method" in msg and "id" in msg
+                    and not (msg["method"] == ELICIT_METHOD and self.on_server_request is not None)):
+                try:
+                    self._write(proc, _default_answer(msg))
+                except (OSError, ValueError):
+                    pass
+                continue
             lines.put(line)
         lines.put(None)                            # the process ended
+
+    def _write(self, proc: subprocess.Popen, message: Dict[str, Any]) -> None:
+        with self._write_lock:
+            proc.stdin.write(json.dumps(message) + "\n")
+            proc.stdin.flush()
+
+    @staticmethod
+    def _drain(proc: subprocess.Popen, name: str) -> None:
+        for line in proc.stderr:
+            logger.debug("%s stderr: %s", name, line.rstrip())
 
     def _exchange(self, message: Dict[str, Any],
                   loop: Optional[asyncio.AbstractEventLoop] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             proc = self._start()
             try:
-                proc.stdin.write(json.dumps(message) + "\n")
-                proc.stdin.flush()
-            except (BrokenPipeError, OSError) as e:
-                raise TransportError(f"server process closed: {e}") from e
+                self._write(proc, message)
+            except (BrokenPipeError, OSError, ValueError) as e:
+                self._ended = f"write failed: {e}"
+                raise TransportError(f"{self.name} is not running ({self._ended})") from None
             if "id" not in message:
                 return None
             deadline = time.monotonic() + self.timeout
@@ -228,11 +299,18 @@ class StdioTransport:
                 except queue.Empty:
                     raise TransportError("timed out", timed_out=True) from None
                 if line is None:
-                    raise TransportError("server process ended")
+                    try:
+                        code = proc.wait(timeout=2)
+                    except subprocess.TimeoutExpired:
+                        code = None                # stdout closed, process still there
+                    self._ended = "closed its stdout" if code is None else f"exited with code {code}"
+                    raise TransportError(f"{self.name} {self._ended} during {message.get('method')}")
                 try:
                     msg = json.loads(line)
-                except ValueError:
-                    continue                       # stray output; MCP says the server MUST NOT
+                except ValueError:                 # stray output; MCP says the server MUST NOT
+                    if line.strip():
+                        logger.warning("%s wrote non-JSON to stdout: %.200s", self.name, line.strip())
+                    continue
                 if not isinstance(msg, dict):
                     continue
                 if msg.get("id") == message["id"] and ("result" in msg or "error" in msg):
@@ -244,20 +322,36 @@ class StdioTransport:
                         deadline = time.monotonic() + self.timeout   # the user's time is not the server's
                     else:
                         answer = _default_answer(msg)
-                    proc.stdin.write(json.dumps(answer) + "\n")
-                    proc.stdin.flush()
+                    self._write(proc, answer)
 
     async def send(self, message: Dict[str, Any], headers: Dict[str, str]) -> Optional[Dict[str, Any]]:
         return await asyncio.to_thread(self._exchange, message, asyncio.get_running_loop())
 
     async def close(self) -> None:
-        proc, self._proc = self._proc, None
-        if proc is not None and proc.poll() is None:
+        """Close the server's stdin (the specification's stdio shutdown), then terminate it,
+        then kill it if it ignores both. The transport may be used again afterwards: it starts
+        a new process."""
+        proc, self._proc, self._ended = self._proc, None, None
+        if proc is None:
+            return
+        await asyncio.to_thread(self._stop, proc)
+
+    @staticmethod
+    def _stop(proc: subprocess.Popen, grace: float = 2.0) -> None:
+        try:
+            proc.stdin.close()
+        except Exception:
+            pass
+        for stop in (None, proc.terminate, proc.kill):
             try:
-                proc.stdin.close()
-                proc.wait(timeout=2)
+                if stop is not None:
+                    stop()
+                proc.wait(timeout=grace)
+                return
+            except subprocess.TimeoutExpired:
+                continue
             except Exception:
-                proc.kill()
+                return
 
 
 # --------------------------------------------------------------------------- client
@@ -346,13 +440,14 @@ class MCPClient:
     async def list_tools(self) -> List[Dict[str, Any]]:
         """All tools (follows nextCursor)."""
         tools: List[Dict[str, Any]] = []
-        cursor = None
+        cursor, seen = None, set()
         for _ in range(1000):
             result = await self.request("tools/list", {"cursor": cursor} if cursor else {})
             tools.extend(t for t in result.get("tools") or [] if isinstance(t, dict) and t.get("name"))
             cursor = result.get("nextCursor")
-            if not cursor:
+            if not cursor or cursor in seen:         # a repeated cursor would loop forever
                 break
+            seen.add(cursor)
         return tools
 
     async def call_tool(self, name: str, arguments: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:

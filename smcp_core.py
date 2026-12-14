@@ -617,14 +617,20 @@ class SMCPNode:
         if not isinstance(parameters, dict):
             return "parameters must be an object"
 
-        # Support an optional JSON-Schema-style {"required": [...]} declaration.
-        required = schema.get("required") if isinstance(schema, dict) else None
-        prop_schema = {k: v for k, v in schema.items() if k != "required"} \
-            if isinstance(required, list) else schema
+        # Two optional JSON-Schema-style declarations, recognised by their type so a parameter
+        # that happens to be named like them still works: {"required": [...]} and
+        # {"additionalProperties": true} (keys beyond the declared ones are allowed; the declared
+        # ones are still checked). Without the latter, an undeclared key is refused.
+        schema = schema if isinstance(schema, dict) else {}
+        required = schema.get("required")
+        open_ended = schema.get("additionalProperties") is True
+        prop_schema = {k: v for k, v in schema.items()
+                       if not ((k == "required" and isinstance(v, list))
+                               or (k == "additionalProperties" and isinstance(v, bool)))}
 
         allowed = set(prop_schema.keys())
         extra = set(parameters.keys()) - allowed
-        if extra:
+        if extra and not open_ended:
             return f"unexpected parameter(s): {', '.join(sorted(extra))}"
 
         if isinstance(required, list):

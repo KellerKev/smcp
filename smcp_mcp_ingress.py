@@ -196,9 +196,13 @@ class MCPIngress:
             cap = self.node.capabilities[name]
             params = dict(cap.parameters or {})
             required = params.pop("required", None) if isinstance(params.get("required"), list) else None
+            open_ended = params.pop("additionalProperties", None) if isinstance(
+                params.get("additionalProperties"), bool) else None
             schema: Dict[str, Any] = {"type": "object", "properties": params}
             if required:
                 schema["required"] = required
+            if open_ended:
+                schema["additionalProperties"] = True
             tools.append({"name": name, "description": cap.description, "inputSchema": schema})
         return tools
 

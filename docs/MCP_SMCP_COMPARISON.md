@@ -14,7 +14,7 @@ SMCP (Secure Model Context Protocol) is a security-hardened extension of MCP (Mo
 | **Authentication** | Not included | JWT, OAuth2, API keys |
 | **Multi-Agent** | Not supported | Full A2A coordination |
 | **MCP interop** | N/A | Standalone protocol; keeps MCP's tool model and bridges to MCP servers (not JSON-RPC on the wire) |
-| **Production Ready** | Yes | Core + A2A hardened & test-covered; bridged MCP calls ride TLS+bearer (not the full SMCP protocol) |
+| **Production Ready** | Yes | Core + A2A hardened & test-covered; bridged MCP calls ride TLS+bearer, or a local stdio pipe to a server the bridge launches (not the full SMCP protocol) |
 | **Use Case** | Development, simple integrations | Security-sensitive, multi-agent scenarios |
 
 ## Detailed Feature Comparison

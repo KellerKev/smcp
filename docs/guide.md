@@ -482,6 +482,42 @@ The server's tools become namespaced node capabilities (`mcp:<server_id>:<tool>`
 own input schemas. They are therefore authorized, consented, filtered and audited like native
 tools. The bridge refuses to send credentials over plaintext unless the target is loopback.
 
+**Local MCP servers over stdio.** Most MCP servers run locally and speak MCP over stdio: the
+client launches the server and exchanges JSON-RPC on its stdin and stdout. `create_stdio_config`
+registers one (`protocol="mcp-stdio"`, or `"stdio"`):
+
+```python
+from smcp_mcp_bridge import MCPBridge, create_stdio_config
+
+bridge = MCPBridge(node=node)
+await bridge.register_server(create_stdio_config(
+    "lakesh", ["lakesh", "mcp", "--read-only"],
+    env={"LAKESH_CONFIG": "/path/to/config.toml"},
+    tools=["query", "list_tables", "describe_table"],   # optional allowlist
+))
+# Each tool is now a node capability, e.g. "mcp:lakesh:query", gated like a native tool:
+# a token needs the scope "tool:mcp:lakesh:query" to call it.
+```
+
+- **Namespaced, never shadowing.** A server cannot claim the name of a native SMCP tool. `tools`
+  (for any standard MCP server, `capabilities`) is an allowlist: naming a tool the server does
+  not offer fails the registration.
+- **Arguments are checked against the tool's schema.** The node refuses keys a tool does not
+  declare. A tool whose schema lists no properties, or allows more than it lists, is registered
+  with `additionalProperties: true`, and its own server checks those keys.
+- **Minimal environment.** The child gets only `HOME`, `PATH`, `USER` and the like, plus the
+  `env` you pass, so the node's own secrets are not handed to a third-party process.
+  `inherit_env=True` passes everything. `cwd` sets its working directory.
+- **One child per server, for the bridge's lifetime.** A call that times out does not end the
+  session. A server's requests that need no handler (`ping`, and the roots or sampling this
+  client never offers) are answered at once, also between calls. Its stderr goes to the debug
+  log. A server that dies is not restarted behind the client's back (that would skip the
+  handshake): calls fail until the server is registered again. `bridge.close()` closes its
+  stdin, then terminates it.
+- **The hop is a local pipe.** Nothing crosses a network between the bridge and the server, so
+  there is no transport to encrypt. SMCP's own encryption covers the leg from the client to the
+  node.
+
 **Asking the user (elicitation).** A host that can ask a user gives the bridge a handler:
 
 ```python

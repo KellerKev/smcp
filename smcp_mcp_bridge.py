@@ -51,7 +51,7 @@ class MCPServerConfig:
     server_id: str
     server_type: MCPServerType
     name: str
-    url: str
+    url: str = ""                     # unused for a stdio server
     capabilities: List[str] = field(default_factory=list)
     auth_type: str = "bearer"  # bearer, api_key, oauth2, custom
     auth_token: Optional[str] = None
@@ -66,11 +66,17 @@ class MCPServerConfig:
     mindsdb_model: Optional[str] = None
     
     # Protocol settings. "mcp" is a standard MCP server over Streamable HTTP at `url`, and
-    # "mcp-stdio" one run as the child process `command`; both in either era of MCP (2026-07-28
-    # stateless, or 2025-11-25 and earlier with initialize), whose tools become capabilities.
-    # ws, http and sse send this bridge's own JSON-RPC methods (MindsDB, LangChain presets).
+    # "mcp-stdio" (or "stdio") one run as the child process `command`; both in either era of
+    # MCP (2026-07-28 stateless, or 2025-11-25 and earlier with initialize), whose tools become
+    # capabilities. ws, http and sse send this bridge's own JSON-RPC methods (MindsDB, LangChain
+    # presets).
     protocol: str = "ws"  # ws, http, sse, mcp, mcp-stdio
     command: Optional[List[str]] = None
+    # stdio servers: the child gets a minimal environment (HOME, PATH, USER and the like) plus
+    # `env`, so the node's own secrets are not handed to it; inherit_env passes everything.
+    env: Dict[str, str] = field(default_factory=dict)
+    inherit_env: bool = False
+    cwd: Optional[str] = None
     version: str = "1.0"
     # Transport security: refuse to send credentials over plaintext unless this
     # is explicitly set AND the target is loopback.
@@ -95,8 +101,14 @@ class MCPServerConfig:
             "timeout": self.timeout,
             "max_retries": self.max_retries,
             "protocol": self.protocol,
-            "version": self.version
+            "version": self.version,
+            "command": self.command,
+            "env": sorted(self.env),          # names only: the values are often credentials
         }
+
+    def __post_init__(self):
+        if self.protocol == "stdio":
+            self.protocol = "mcp-stdio"
 
 
 class MCPProtocolAdapter:
@@ -493,10 +505,16 @@ class MCPBridge:
     @staticmethod
     def _capability_parameters(schema: Dict[str, Any]) -> Dict[str, Any]:
         """An MCP inputSchema in the node's capability form: the properties, plus a
-        ``required`` list when the schema has one."""
+        ``required`` list when the schema has one, and ``additionalProperties: true`` when the
+        tool takes keys it does not list (it says so, or it lists none and does not forbid them).
+        Otherwise the node refuses any key the tool did not declare."""
         params = dict(schema.get("properties") or {})
         if isinstance(schema.get("required"), list) and "required" not in params:
             params["required"] = list(schema["required"])
+        extra = schema.get("additionalProperties")
+        if "additionalProperties" not in params and (
+                extra is True or isinstance(extra, dict) or (extra is None and not params)):
+            params["additionalProperties"] = True
         return params
 
     def _mcp_client(self, config: MCPServerConfig):
@@ -504,7 +522,8 @@ class MCPBridge:
         if config.protocol == "mcp-stdio":
             if not config.command:
                 raise ValueError("protocol mcp-stdio needs a command")
-            transport = StdioTransport(config.command, timeout=config.timeout)
+            transport = StdioTransport(config.command, env=config.env, timeout=config.timeout,
+                                       cwd=config.cwd, inherit_env=config.inherit_env, name=config.name)
         else:
             transport = HTTPTransport(config.url, headers=MCPConnectionPool(config)._get_auth_headers(),
                                       timeout=config.timeout, allow_insecure=config.allow_insecure)
@@ -515,12 +534,15 @@ class MCPBridge:
         try:
             await client.connect()
             tools = {t["name"]: t for t in await client.list_tools()}
+            if config.capabilities:                  # an allowlist, not a rename
+                missing = sorted(set(config.capabilities) - set(tools))
+                if missing:
+                    raise ValueError(f"the server does not offer tools {missing}")
+                tools = {n: t for n, t in tools.items() if n in config.capabilities}
         except Exception as e:
             logger.error(f"Failed to register MCP server {config.name}: {e}")
             await client.close()
             return False
-        if config.capabilities:                      # a configured list narrows what is exposed
-            tools = {n: t for n, t in tools.items() if n in config.capabilities}
         config.capabilities = sorted(tools)
         self.servers[config.server_id] = config
         self.mcp_clients[config.server_id] = client
@@ -912,6 +934,32 @@ def _is_plaintext_loopback(url: str) -> bool:
     p = urlparse(url)
     return (p.scheme or "").lower() in ("ws", "http") and \
         p.hostname in ("localhost", "127.0.0.1", "::1")
+
+
+def create_stdio_config(
+    server_id: str,
+    command: List[str],
+    name: Optional[str] = None,
+    env: Optional[Dict[str, str]] = None,
+    tools: Optional[List[str]] = None,
+    timeout: int = 120,
+    cwd: Optional[str] = None,
+    inherit_env: bool = False,
+) -> MCPServerConfig:
+    """A local MCP server that speaks stdio (most do), launched by the bridge.
+
+    `tools` optionally limits which of its tools are exposed (naming one it does not offer fails
+    the registration). Example, lakesh (a DuckDB SQL CLI and MCP server) in read-only mode:
+
+        create_stdio_config("lakesh", ["lakesh", "mcp", "--read-only"],
+                            env={"LAKESH_CONFIG": "/path/to/config.toml"})
+    """
+    return MCPServerConfig(
+        server_id=server_id, server_type=MCPServerType.CUSTOM, name=name or server_id,
+        protocol="mcp-stdio", command=list(command), env=dict(env or {}),
+        capabilities=list(tools or []), timeout=timeout, cwd=cwd, inherit_env=inherit_env,
+        max_retries=1,
+    )
 
 
 def create_mindsdb_config(
