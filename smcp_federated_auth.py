@@ -204,6 +204,8 @@ class ForwardingProof:
     # Hash of the last delegation link sent with the request (empty: no chain).
     # Signed into the proof so a chain cannot be swapped under a valid proof.
     chain_tip: str = ""
+    # Hash of the reply ticket sent with the request (§9; empty: none).
+    reply_tip: str = ""
 
 
 @dataclass
@@ -223,8 +225,18 @@ class FederatedAuthManager:
     def __init__(self, config: SCPConfig, node_id: str):
         self.config = config
         self.node_id = node_id
-        self.jwt_secret = config.jwt_secret
         self.logger = logging.getLogger(f'federated_auth_{node_id}')
+        # The shared secret of HS256 proofs, links and results (and HS256 client tokens): the
+        # federation's, never this node's session-token key (§5). Every peer that checks an HMAC
+        # proof holds it, and could mint session tokens with it if the two were one key.
+        federation_secret = getattr(config.security, "federation_hmac_secret", None)
+        if federation_secret:
+            self.jwt_secret = federation_secret
+        else:
+            self.jwt_secret = config.jwt_secret
+            self.logger.warning(
+                "no security.federation_hmac_secret: HS256 federation signatures use the "
+                "transport jwt_secret, which every peer would then hold (set a separate one)")
 
         # Federation client-token verification posture. This is SEPARATE from the
         # transport JWT: it only chooses how *forwarded client tokens* are
@@ -371,7 +383,8 @@ class FederatedAuthManager:
             return False
     
     def create_forwarding_proof(self, client_jwt: str, task: Dict[str, Any],
-                                target_node: str, chain_tip: str = "") -> ForwardingProof:
+                                target_node: str, chain_tip: str = "",
+                                reply_tip: str = "") -> ForwardingProof:
         """Create signed proof that we're forwarding a client request to
         target_node. The target is bound into the (signed) proof so it is only
         valid at that node."""
@@ -387,6 +400,7 @@ class FederatedAuthManager:
             task_hash=task_hash,
             forwarded_to=target_node,
             chain_tip=chain_tip,
+            reply_tip=reply_tip,
         )
 
         return proof
@@ -419,6 +433,9 @@ class FederatedAuthManager:
             # Only present when a delegation chain travels with the request, so
             # chain-less proofs keep their canonical form (and the vectors hold).
             proof_data['chain_tip'] = proof.chain_tip
+        if proof.reply_tip:
+            # Likewise only when a reply ticket travels with the request (§9).
+            proof_data['reply_tip'] = proof.reply_tip
         signature, sig_alg = self._sign_message(self._proof_message(proof_data))
         return {'proof': proof_data, 'signature': signature, 'sig_alg': sig_alg}
 
@@ -543,6 +560,7 @@ class FederatedAuthManager:
                 nonce=proof_data['nonce'],
                 expires_at=proof_data['expires_at'],
                 chain_tip=proof_data.get('chain_tip', ''),
+                reply_tip=proof_data.get('reply_tip', ''),
             )
             
             return True, proof
@@ -898,6 +916,235 @@ class FederatedAuthManager:
         return self.trusted_forwarders.get(node_id, False)
 
 
+# --------------------------------------------------------------------------- #
+# Results back to the sender (A2A spec §9). A forwarded task may carry a reply
+# ticket; the worker answers with numbered result messages signed by its proof
+# key, which the sender fetches (federated_result_poll) or the worker pushes
+# (federated_result). A result is data: it carries no client token, grants
+# nothing and runs nothing, so delivering one is not a chain loop (§6).
+# --------------------------------------------------------------------------- #
+
+REPLY_TYPE = "smcp-reply"
+RESULT_TYPE = "smcp-result"
+RESULT_VERSION = 1
+MAX_REPLY_LIFETIME = 30 * 86400.0   # how far ahead a ticket's accept_until may lie
+RESULT_CLOCK_SKEW = 60.0            # seconds a result's issued_at may lie in the future
+MAX_RESULT_WAIT = 25.0              # seconds a poll may wait for a result
+MAX_RESULTS_KEPT = 100              # unacknowledged results a worker keeps per ticket
+MAX_RESULT_BYTES = 65536            # canonical size of one result message
+RESULT_STATUSES = frozenset({"accepted", "running", "done", "failed", "rejected",
+                             "cancelled", "expired"})
+FINAL_STATUSES = frozenset({"done", "failed", "rejected", "cancelled", "expired"})
+DELIVERY_MODES = frozenset({"pull", "push"})
+
+
+def reply_tip(reply: Dict[str, Any]) -> str:
+    """SHA-256 of a reply ticket's canonical JSON: what the forwarding proof carries."""
+    return hashlib.sha256(_canonical_json(reply)).hexdigest()
+
+
+def new_reply(to_node: str, *, accept_until: Optional[float] = None,
+              modes=("pull",), ticket: Optional[str] = None) -> Dict[str, Any]:
+    """A reply ticket for a request this node forwards (§9.2)."""
+    now = time.time()
+    accept_until = float(accept_until if accept_until is not None else now + 86400.0)
+    if accept_until <= now or accept_until - now > MAX_REPLY_LIFETIME:
+        raise ValueError("accept_until must be in the future and at most 30 days ahead")
+    modes = sorted(set(modes) | {"pull"})
+    if set(modes) - DELIVERY_MODES:
+        raise ValueError(f"modes are {sorted(DELIVERY_MODES)}")
+    return {"typ": REPLY_TYPE, "v": RESULT_VERSION, "ticket": ticket or secrets.token_hex(32),
+            "to": to_node, "accept_until": accept_until, "modes": modes}
+
+
+def check_reply(reply: Any, from_node: str, now: Optional[float] = None) -> Dict[str, Any]:
+    """What a worker checks of a reply ticket that arrived with a forwarded request
+    (the proof's reply_tip has been checked already). Raises ValueError."""
+    now = time.time() if now is None else now
+    if not isinstance(reply, dict) or reply.get("typ") != REPLY_TYPE or reply.get("v") != RESULT_VERSION:
+        raise ValueError("reply has an unknown type or version")
+    if set(reply) - {"typ", "v", "ticket", "to", "accept_until", "modes"}:
+        raise ValueError("reply has unknown fields")
+    ticket = reply.get("ticket")
+    if not isinstance(ticket, str) or len(ticket) != 64 or any(c not in "0123456789abcdef" for c in ticket):
+        raise ValueError("reply ticket must be 32 bytes of lowercase hex")
+    if reply.get("to") != from_node:
+        raise ValueError("reply is addressed to another node than the sender")
+    until = reply.get("accept_until")
+    if not isinstance(until, (int, float)) or until <= now or until - now > MAX_REPLY_LIFETIME + RESULT_CLOCK_SKEW:
+        raise ValueError("reply accept_until is past or too far ahead")
+    modes = reply.get("modes")
+    if not isinstance(modes, list) or "pull" not in modes or set(modes) - DELIVERY_MODES:
+        raise ValueError("reply modes must include pull, and only pull and push")
+    return reply
+
+
+def result_message(ticket: str, task_hash: str, from_node: str, to_node: str, seq: int,
+                   status: str, *, result: Any = None, note: Optional[str] = None,
+                   final: Optional[bool] = None, issued_at: Optional[float] = None) -> Dict[str, Any]:
+    """An unsigned result message (§9.3)."""
+    if status not in RESULT_STATUSES:
+        raise ValueError(f"status is one of {sorted(RESULT_STATUSES)}")
+    if not isinstance(seq, int) or seq < 1:
+        raise ValueError("seq starts at 1")
+    msg = {"typ": RESULT_TYPE, "v": RESULT_VERSION, "ticket": ticket, "task_hash": task_hash,
+           "from": from_node, "to": to_node, "seq": seq, "status": status,
+           "final": bool(status in FINAL_STATUSES if final is None else final),
+           "result": result, "note": note,
+           "issued_at": float(time.time() if issued_at is None else issued_at)}
+    if len(_canonical_json(msg)) > MAX_RESULT_BYTES:
+        raise ValueError(f"a result message is at most {MAX_RESULT_BYTES} bytes")
+    return msg
+
+
+class ResultInbox:
+    """Sender side of §9: the tickets this node issued, and the results it accepted."""
+
+    def __init__(self, auth: "FederatedAuthManager", max_tickets: int = 10_000):
+        self.auth = auth
+        self.max_tickets = max_tickets
+        self.tickets: Dict[str, Dict[str, Any]] = {}
+        self._lock = threading.Lock()
+
+    def issue(self, worker: str, task_hash: str, reply: Dict[str, Any]) -> None:
+        with self._lock:
+            now = time.time()
+            for t in [t for t, r in self.tickets.items() if r["accept_until"] < now]:
+                del self.tickets[t]
+            if len(self.tickets) >= self.max_tickets:
+                raise ValueError("too many open reply tickets")
+            self.tickets[reply["ticket"]] = {"worker": worker, "task_hash": task_hash,
+                                             "accept_until": reply["accept_until"],
+                                             "last": 0, "final": False, "results": []}
+
+    def after(self, ticket: str) -> int:
+        record = self.tickets.get(ticket)
+        return record["last"] if record else 0
+
+    def accept(self, signed_results: List[Dict[str, Any]], from_node: Optional[str] = None,
+               now: Optional[float] = None) -> List[Dict[str, Any]]:
+        """Check results (§9.4) and keep the new ones; returns those accepted. A duplicate
+        is dropped; anything else wrong raises ValueError, and what came before it in
+        the batch stays accepted."""
+        now = time.time() if now is None else now
+        accepted: List[Dict[str, Any]] = []
+        with self._lock:
+            for signed in signed_results:
+                msg = self.check(signed, from_node, now)
+                if msg is None:
+                    continue
+                record = self.tickets[msg["ticket"]]
+                record["last"], record["final"] = msg["seq"], bool(msg["final"])
+                record["results"].append(msg)
+                accepted.append(msg)
+        return accepted
+
+    def check(self, signed: Dict[str, Any], from_node: Optional[str], now: float):
+        """One result message: the message, None for a duplicate, else ValueError."""
+        if not isinstance(signed, dict) or not isinstance(signed.get("result"), dict):
+            raise ValueError("a result is {result, signature, sig_alg}")
+        msg = signed["result"]
+        if msg.get("typ") != RESULT_TYPE or msg.get("v") != RESULT_VERSION:
+            raise ValueError("result has an unknown type or version")
+        record = self.tickets.get(msg.get("ticket"))
+        if record is None:
+            raise ValueError("result for a ticket this node did not issue (or has forgotten)")
+        if msg.get("to") != self.auth.node_id:
+            raise ValueError("result is addressed to another node")
+        if msg.get("from") != record["worker"] or (from_node is not None and from_node != record["worker"]):
+            raise ValueError("result is not from the node the task was forwarded to")
+        if msg.get("task_hash") != record["task_hash"]:
+            raise ValueError("result is for another task")
+        issued = msg.get("issued_at")
+        if not isinstance(issued, (int, float)) or issued > record["accept_until"]:
+            raise ValueError("result issued after the ticket's accept_until")
+        if issued > now + RESULT_CLOCK_SKEW:
+            raise ValueError("result is issued in the future")
+        if not self.auth._verify_message(_canonical_json(msg), signed.get("signature"),
+                                         signed.get("sig_alg", "HS256"), msg["from"], what="result"):
+            raise ValueError("invalid result signature")
+        seq = msg.get("seq")
+        if not isinstance(seq, int) or seq < 1:
+            raise ValueError("result seq must be a positive integer")
+        if seq <= record["last"]:
+            return None                                   # a duplicate
+        if record["final"]:
+            raise ValueError("result after the final one")
+        if seq != record["last"] + 1:
+            raise ValueError(f"result {seq} where {record['last'] + 1} belongs (ask again from there)")
+        return msg
+
+
+class ResultOutbox:
+    """Worker side of §9: the tickets of forwarded requests, and the results made for them."""
+
+    def __init__(self, auth: "FederatedAuthManager", keep: int = MAX_RESULTS_KEPT,
+                 max_tickets: int = 10_000):
+        self.auth = auth
+        self.keep = keep
+        self.max_tickets = max_tickets
+        self.tickets: Dict[str, Dict[str, Any]] = {}
+        self._cond = threading.Condition()
+
+    def register(self, reply: Dict[str, Any], task_hash: str, from_node: str) -> str:
+        check_reply(reply, from_node)
+        with self._cond:
+            self._expire()
+            if reply["ticket"] in self.tickets:
+                raise ValueError("reply ticket already in use")
+            if len(self.tickets) >= self.max_tickets:
+                raise ValueError("too many open reply tickets")
+            self.tickets[reply["ticket"]] = {"to": from_node, "task_hash": task_hash,
+                                             "accept_until": float(reply["accept_until"]),
+                                             "modes": list(reply["modes"]), "seq": 0,
+                                             "acked": 0, "final": False, "out": []}
+        return reply["ticket"]
+
+    def _expire(self) -> None:
+        now = time.time()
+        for t in [t for t, r in self.tickets.items()
+                  if r["accept_until"] < now or (r["final"] and r["acked"] >= r["seq"])]:
+            del self.tickets[t]
+
+    def post(self, ticket: str, status: str, *, result: Any = None,
+             note: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Make and sign the next result for `ticket` (None once it is final or forgotten)."""
+        with self._cond:
+            record = self.tickets.get(ticket)
+            if record is None or record["final"]:
+                return None
+            msg = result_message(ticket, record["task_hash"], self.auth.node_id, record["to"],
+                                 record["seq"] + 1, status, result=result, note=note)
+            signature, sig_alg = self.auth._sign_message(_canonical_json(msg))
+            signed = {"result": msg, "signature": signature, "sig_alg": sig_alg}
+            record["seq"], record["final"] = msg["seq"], msg["final"]
+            record["out"].append(signed)
+            if len(record["out"]) > self.keep:    # keep the latest; a final one is never dropped
+                record["out"] = record["out"][-self.keep:]
+            self._cond.notify_all()
+            return signed
+
+    def poll(self, ticket: str, after: int, poller: str, wait: float = 0.0) -> Dict[str, Any]:
+        """The results after `after` (acknowledging 1..after), waiting up to `wait` seconds
+        for one. Only the node the ticket is addressed to may poll it."""
+        wait = max(0.0, min(float(wait or 0), MAX_RESULT_WAIT))
+        deadline = time.time() + wait
+        with self._cond:
+            record = self.tickets.get(ticket)
+            if record is None or record["to"] != poller:
+                raise ValueError("no such reply ticket for this node")
+            record["acked"] = max(record["acked"], int(after))
+            record["out"] = [s for s in record["out"] if s["result"]["seq"] > record["acked"]]
+            while not record["out"] and not record["final"]:
+                left = deadline - time.time()
+                if left <= 0:
+                    break
+                self._cond.wait(left)
+            results = [s for s in record["out"] if s["result"]["seq"] > int(after)]
+            self._expire()
+            return {"results": results, "more": False}
+
+
 class FederatedSCPNode:
     """SCP Node with federated authentication capabilities"""
     
@@ -906,6 +1153,10 @@ class FederatedSCPNode:
         self.node_id = node_id
         self.auth_manager = FederatedAuthManager(config, node_id)
         self.logger = logging.getLogger(f'federated_node_{node_id}')
+        # §9: tickets this node issued (and the results it got), and tickets of requests
+        # forwarded to it (and the results it made for them)
+        self.results = ResultInbox(self.auth_manager)
+        self.outbox = ResultOutbox(self.auth_manager)
 
         # Known peers in the federation
         self.peers: Dict[str, str] = {}  # node_id -> endpoint
@@ -952,7 +1203,44 @@ class FederatedSCPNode:
             _key_exchange,
             description="ECDH ephemeral key exchange for forward-secret sessions",
         )
+
+        def _result_poll(encrypted_request, from_node):
+            asyncio.run(self._ensure_session(from_node))
+            req = self.auth_manager.decrypt_with_session_key(encrypted_request, from_node)
+            out = self.outbox.poll(str(req.get("ticket", "")), int(req.get("after", 0) or 0),
+                                   from_node, float(req.get("wait", 0) or 0))
+            return self.auth_manager.encrypt_with_session_key(
+                out, self.auth_manager.session_keys[from_node])
+
+        def _result_push(encrypted_request, from_node):
+            asyncio.run(self._ensure_session(from_node))
+            req = self.auth_manager.decrypt_with_session_key(encrypted_request, from_node)
+            accepted = self.results.accept(list(req.get("results") or []), from_node)
+            out = {"accepted": accepted[-1]["seq"] if accepted else None}
+            return self.auth_manager.encrypt_with_session_key(
+                out, self.auth_manager.session_keys[from_node])
+
+        server.register(
+            "federated_result_poll",
+            {"encrypted_request": {"type": "object"}, "from_node": {"type": "string"}},
+            _result_poll,
+            description="Results of a task forwarded to this node, for the node that sent it (§9)",
+        )
+        server.register(
+            "federated_result",
+            {"encrypted_request": {"type": "object"}, "from_node": {"type": "string"}},
+            _result_push,
+            description="Results pushed back by a node this one forwarded a task to (§9)",
+        )
         return server
+
+    async def _ensure_session(self, peer: str) -> None:
+        """A session key for answering `peer` (PFS: it must have run the key exchange)."""
+        if peer in self.auth_manager.session_keys:
+            return
+        if self.auth_manager._pfs_enabled():
+            raise ValueError("No forward-secret session established; run federated_key_exchange first")
+        await self.auth_manager.negotiate_session_key(peer, "")
 
     def add_peer(self, node_id: str, endpoint: str, proof_public_key_path: str = None):
         """Add a peer node to the federation.
@@ -971,8 +1259,15 @@ class FederatedSCPNode:
                               client_jwt: Optional[str] = None, *,
                               context: Optional[DelegationContext] = None,
                               scope: Optional[Dict[str, Any]] = None,
-                              ttl: Optional[float] = None) -> Dict[str, Any]:
+                              ttl: Optional[float] = None,
+                              reply: bool = False,
+                              reply_until: Optional[float] = None,
+                              reply_modes=("pull",)) -> Dict[str, Any]:
         """Forward a client request to another node with token forwarding auth.
+
+        `reply=True` sends a reply ticket (§9): the target then reports every change of the
+        task as signed results, fetched with :meth:`poll_results` (or pushed, with "push" in
+        `reply_modes`). The answer names the ticket under ``reply``.
 
         The request carries a delegation chain: this node signs a link handing
         `target_node` a context no wider than its own. Start from a client token
@@ -987,10 +1282,16 @@ class FederatedSCPNode:
         link = self.auth_manager.delegate(context, target_node, scope=scope, ttl=ttl)
         chain = context.chain + [link]
 
-        # Create and sign forwarding proof (bound to the target node and the chain tip)
+        ticket = new_reply(self.node_id, accept_until=reply_until, modes=reply_modes) if reply else None
+
+        # Create and sign forwarding proof (bound to the target node, the chain tip and the
+        # reply ticket)
         proof = self.auth_manager.create_forwarding_proof(
-            client_jwt, task, target_node, chain_tip=link_hash(link))
+            client_jwt, task, target_node, chain_tip=link_hash(link),
+            reply_tip=reply_tip(ticket) if ticket else "")
         signed_proof = self.auth_manager.sign_forwarding_proof(proof)
+        if ticket:
+            self.results.issue(target_node, proof.task_hash, ticket)
 
         # Decide transport up front so the ECDH key exchange (if forward secrecy
         # is enabled) uses the same channel as the request.
@@ -1033,6 +1334,8 @@ class FederatedSCPNode:
                 'timestamp': time.time()
             }
         }
+        if ticket:
+            request_payload['reply'] = ticket
 
         # Encrypt the request
         encrypted_request = self.auth_manager.encrypt_with_session_key(request_payload, session_key)
@@ -1130,13 +1433,34 @@ class FederatedSCPNode:
                         f"a request without a delegation chain must come from the token's "
                         f"origin node {context.origin!r}")
             
+            # §9: a reply ticket, bound to the proof like the chain
+            reply = request_payload.get('reply')
+            ticket = None
+            if reply is not None:
+                if not proof.reply_tip or reply_tip(reply) != proof.reply_tip:
+                    raise ValueError("reply ticket does not match the proof's reply_tip")
+                ticket = self.outbox.register(reply, proof.task_hash, from_node)
+            elif proof.reply_tip:
+                raise ValueError("proof names a reply_tip but no reply ticket was sent")
+
             self.logger.info(f"Processing forwarded request for client: {context.user}")
             
             # Process the task within the delegated (narrowed) context
-            result = await self._process_task_with_client_auth(
-                task, client_payload, forwarding_metadata, context=context)
-            
-            return {
+            forwarding_metadata = dict(forwarding_metadata or {})
+            forwarding_metadata['reply_ticket'] = ticket
+            try:
+                result = await self._process_task_with_client_auth(
+                    task, client_payload, forwarding_metadata, context=context)
+            except Exception as e:
+                if ticket:
+                    self.outbox.post(ticket, "failed", note=str(e))
+                raise
+            if ticket and not forwarding_metadata.get('reply_pending'):
+                # finished right here; a handler that works on sets reply_pending and
+                # calls post_result itself as the task goes on
+                self.outbox.post(ticket, "done", result=result)
+
+            out = {
                 'status': 'success',
                 'result': result,
                 'processed_by': self.node_id,
@@ -1144,6 +1468,9 @@ class FederatedSCPNode:
                 'forwarding_chain': (context.path if context.chain
                                      else [from_node, self.node_id]),
             }
+            if ticket:
+                out['reply'] = {'ticket': ticket, 'accepted': True}
+            return out
             
         except Exception as e:
             self.logger.error(f"Failed to process forwarded request: {e}")
@@ -1154,6 +1481,69 @@ class FederatedSCPNode:
                 'processed_at': time.time()
             }
     
+    def post_result(self, ticket: str, status: str, *, result: Any = None,
+                    note: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        """Report on a forwarded task that carried a reply ticket (§9)."""
+        return self.outbox.post(ticket, status, result=result, note=note)
+
+    async def poll_results(self, target_node: str, ticket: str, *, wait: float = 0.0
+                           ) -> List[Dict[str, Any]]:
+        """Fetch and check the results of a task forwarded with a reply ticket (§9); returns
+        the new ones (the ticket's results so far are in ``self.results.tickets``)."""
+        after = self.results.after(ticket)
+        use_real = self.peer_pool is not None and target_node in self.peers
+        if use_real:
+            from urllib.parse import urlparse
+            parsed = urlparse(self.peers[target_node])
+            host, port = parsed.hostname or "localhost", parsed.port
+
+            async def exchange_fn(my_pub_hex):
+                res = await self.peer_pool.call(target_node, host, port, "federated_key_exchange",
+                                                peer_node=self.node_id, peer_pub_hex=my_pub_hex)
+                return res["peer_pub_hex"]
+            session_key = await self.auth_manager.negotiate_session_key(
+                target_node, "", exchange_fn=exchange_fn)
+            enc = self.auth_manager.encrypt_with_session_key(
+                {"ticket": ticket, "after": after, "wait": wait}, session_key)
+            answer = await self.peer_pool.call(target_node, host, port, "federated_result_poll",
+                                               encrypted_request=enc, from_node=self.node_id)
+            out = self.auth_manager.decrypt_with_session_key(answer, target_node)
+        else:
+            mock = DEMO_FEDERATION_NODES.get(target_node)
+            if not mock:
+                raise ValueError(f"Target node {target_node} not found")
+            out = await asyncio.get_running_loop().run_in_executor(
+                None, mock.outbox.poll, ticket, after, self.node_id, wait)
+        return self.results.accept(list(out.get("results") or []), target_node)
+
+    async def push_results(self, ticket: str) -> Optional[int]:
+        """Push a ticket's unacknowledged results to the node that sent the task, when it
+        accepts push and is a known peer (§9). Returns the highest seq it accepted."""
+        record = self.outbox.tickets.get(ticket)
+        if record is None or "push" not in record["modes"] or not record["out"]:
+            return None
+        sender = record["to"]
+        if self.peer_pool is None or sender not in self.peers:
+            return None
+        from urllib.parse import urlparse
+        parsed = urlparse(self.peers[sender])
+        host, port = parsed.hostname or "localhost", parsed.port
+
+        async def exchange_fn(my_pub_hex):
+            res = await self.peer_pool.call(sender, host, port, "federated_key_exchange",
+                                            peer_node=self.node_id, peer_pub_hex=my_pub_hex)
+            return res["peer_pub_hex"]
+        session_key = await self.auth_manager.negotiate_session_key(sender, "", exchange_fn=exchange_fn)
+        enc = self.auth_manager.encrypt_with_session_key({"results": list(record["out"])}, session_key)
+        answer = await self.peer_pool.call(sender, host, port, "federated_result",
+                                           encrypted_request=enc, from_node=self.node_id)
+        accepted = self.auth_manager.decrypt_with_session_key(answer, sender).get("accepted")
+        if isinstance(accepted, int):
+            with self.outbox._cond:
+                record["acked"] = max(record["acked"], accepted)
+                record["out"] = [r for r in record["out"] if r["result"]["seq"] > accepted]
+        return accepted
+
     def _extract_user_from_jwt(self, jwt_token: str) -> str:
         """Extract the user id from a client JWT, verifying its signature first.
 

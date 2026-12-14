@@ -143,5 +143,326 @@
     "public_key_pem": "-----BEGIN PUBLIC KEY-----\nMIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAqP+zlp5bpfAqw79VRAK5\n/aM34VsSr/rDCy3XACbyiatEd+JJQHpX29ey5qQk1XqFwbV6r/yWvNo9bSaUDByC\nYqfDiz2l9Zrqsb3eG6HpVZX7EDAP7xCK8/LWQeY6cb9DOhT8WBQRfGV77vujwZ3r\nueiPU4r5WiHL1+y6rGLL+POjaO4d+l40aZI/uvvF4pVjGGhi84WMeQ1FJ8m4R5jJ\nD/cGCbf9qPRKoVroK+nez4IO3vQyDsC7rOW2U8jdIwZth73hp3bX/9DGKNrWJM+u\nRaTRW7MJ54qcrXP8IY+3usZuAGx5elocsoQ0mo1rOgGsgf1sexek6TyN1A24FeSo\nlwIDAQAB\n-----END PUBLIC KEY-----\n",
     "token": "eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJ1c2VyIjoiYWxpY2VAY29ycCIsInBlcm1pc3Npb25zIjpbInRhc2s6KiJdLCJmb3J3YXJkaW5nX2FsbG93ZWQiOlsiKiJdLCJpc3MiOiJzbWNwLWZlZGVyYXRpb24iLCJhdWQiOiJzbWNwLWZlZGVyYXRpb24iLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6NDEwMjQ0NDgwMH0.A9ameLlr2vTsXvxWuqaOQh-lq2afm3a-4UfXLH809RqU8ioj0npAwtMJzLwHJmC-XD1uNnVI1A8e-uX2cQOFTfa6-5aTpBKWGTvo_d3x3tQNrJcEBiaufRBar8gZuL3nfq9gn6kwONwHd6m7yFB65sIaPWZ-00QISKQaTFGuu7aZLYPrHDvdXUNOOvVJEM6VdcPePeAV9apK8zw6epOYtbxumcoATysIUiTkwIEUolIwmBC-2v0fzs2XKqvTEDSJKu_Cri5QFcK4f-TQ-ED10YmEvPbKK6mkafnbivw4STm-G1hZlbVRPTzI0HOCd9CC6LGiQ0meW7mxMTsLw6QhqA",
     "user": "alice@corp"
+  },
+  "result": {
+    "hmac_secret": "federation_shared_secret_example",
+    "sender": "nodeA",
+    "worker": "nodeB",
+    "now": 1700000100.0,
+    "task": {
+      "task_id": "t-1",
+      "type": "agent",
+      "to": "researcher",
+      "task": "summarise the outage"
+    },
+    "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+    "reply": {
+      "typ": "smcp-reply",
+      "v": 1,
+      "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+      "to": "nodeA",
+      "accept_until": 1700086400.0,
+      "modes": [
+        "pull",
+        "push"
+      ]
+    },
+    "reply_canonical": "{\"accept_until\":1700086400.0,\"modes\":[\"pull\",\"push\"],\"ticket\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\",\"to\":\"nodeA\",\"typ\":\"smcp-reply\",\"v\":1}",
+    "reply_tip": "3a834c3e9f5fcb369356df7491b48c25f81a2a2b5d1726c04b91e03b3ec79e6c",
+    "proof": {
+      "client_jwt": "CJWT",
+      "expires_at": 1700000300.0,
+      "forwarded_at": 1700000000.0,
+      "forwarded_by": "nodeA",
+      "forwarded_to": "nodeB",
+      "nonce": "nonce-r1",
+      "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+      "reply_tip": "3a834c3e9f5fcb369356df7491b48c25f81a2a2b5d1726c04b91e03b3ec79e6c"
+    },
+    "proof_canonical": "{\"client_jwt\":\"CJWT\",\"expires_at\":1700000300.0,\"forwarded_at\":1700000000.0,\"forwarded_by\":\"nodeA\",\"forwarded_to\":\"nodeB\",\"nonce\":\"nonce-r1\",\"reply_tip\":\"3a834c3e9f5fcb369356df7491b48c25f81a2a2b5d1726c04b91e03b3ec79e6c\",\"task_hash\":\"954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc\"}",
+    "proof_signature": "aa850d3fa632b5933a931a86260ad0fd1f9e23ab01694c3510275b1e873976aa",
+    "results": [
+      {
+        "canonical": "{\"final\":false,\"from\":\"nodeB\",\"issued_at\":1700000050.0,\"note\":\"reading the logs\",\"result\":null,\"seq\":1,\"status\":\"running\",\"task_hash\":\"954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc\",\"ticket\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\",\"to\":\"nodeA\",\"typ\":\"smcp-result\",\"v\":1}",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": "reading the logs",
+            "issued_at": 1700000050.0
+          },
+          "signature": "0b4b78570737b8f9fbcbdf8ad5465866578a1f091ed65dfc2ed6ff8d90905eb0",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "canonical": "{\"final\":true,\"from\":\"nodeB\",\"issued_at\":1700000090.0,\"note\":null,\"result\":{\"summary\":\"disk full on db-2\"},\"seq\":2,\"status\":\"done\",\"task_hash\":\"954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc\",\"ticket\":\"7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c\",\"to\":\"nodeA\",\"typ\":\"smcp-result\",\"v\":1}",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 2,
+            "status": "done",
+            "final": true,
+            "result": {
+              "summary": "disk full on db-2"
+            },
+            "note": null,
+            "issued_at": 1700000090.0
+          },
+          "signature": "a615a1584136fad51f884b228edf453ea29c4fae746ae15b751485503c3065de",
+          "sig_alg": "HS256"
+        }
+      }
+    ],
+    "cases": [
+      {
+        "why": "addressed to another node",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeX",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "749b9d1d090426afabcdbe74b9bfef8af6e953bebfa0ebfcc8e9bab8bc75f51c",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "not from the node the task went to",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeC",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "8de9075fc9e1af19c0881753c3b7c3826dc25c9d7ee9c190bb1c964b48e5f090",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "for another task",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "0000000000000000000000000000000000000000000000000000000000000000",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "22ed20e46ff859318cebb6e9e587f9a3cc0748b2d3dfd6b9fb0191b556b88b97",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "a ticket the sender did not issue",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "abababababababababababababababababababababababababababababababab",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "6a695af6f66e507a2f2fb4306ef530aff754125ecc8cecfb8401d254404294b8",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "a gap: seq 2 before 1",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 2,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "d0d08b1791e78dce9cbbd917bbc85544f17e59aae1b704502e5161992f25f562",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "issued after accept_until",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700086401.0
+          },
+          "signature": "bf409e7fbc7ce09aff1e44afef346583e4f15cdc5bcf76749f8ace010faf35c5",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "issued more than 60 s in the future",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000161.0
+          },
+          "signature": "9c9002205923cb55e82261384714f13cae8f98618376d1bd047bcbed109a316a",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "a wrong signature",
+        "accepted": [],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": "reading the logs",
+            "issued_at": 1700000050.0
+          },
+          "signature": "0000000000000000000000000000000000000000000000000000000000000000",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "after the final one",
+        "accepted": [
+          1,
+          2
+        ],
+        "expect": "refuse",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 3,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": null,
+            "issued_at": 1700000100.0
+          },
+          "signature": "847f86532896e6d2d28303cae8d8f2593fb67f61bfb8e9227807999814b374b9",
+          "sig_alg": "HS256"
+        }
+      },
+      {
+        "why": "a duplicate",
+        "accepted": [
+          1
+        ],
+        "expect": "drop",
+        "signed": {
+          "result": {
+            "typ": "smcp-result",
+            "v": 1,
+            "ticket": "7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c7c",
+            "task_hash": "954124a647b4055dafd8ed0aa62813dab3e4731ffa9bc394bd3c36fedc45eccc",
+            "from": "nodeB",
+            "to": "nodeA",
+            "seq": 1,
+            "status": "running",
+            "final": false,
+            "result": null,
+            "note": "reading the logs",
+            "issued_at": 1700000050.0
+          },
+          "signature": "0b4b78570737b8f9fbcbdf8ad5465866578a1f091ed65dfc2ed6ff8d90905eb0",
+          "sig_alg": "HS256"
+        }
+      }
+    ]
   }
 }

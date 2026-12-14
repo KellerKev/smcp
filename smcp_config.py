@@ -143,6 +143,10 @@ class SecurityConfig:
     # against its registered public key — so no shared secret can forge a proof.
     # When unset, proofs fall back to the shared-secret HMAC scheme.
     proof_signing_key_path: Optional[str] = None
+    # The shared secret of HS256 federation signatures (proofs, delegation links, results, HS256
+    # client tokens). Separate from jwt_secret, the key this node signs session tokens with:
+    # every peer holds this one (A2A spec §5).
+    federation_hmac_secret: Optional[str] = None
     # Delegation chains (federated A2A). When True, a forwarded request without a
     # signed delegation chain is refused, so every hop's narrowed scope is
     # enforced. Off by default so peers that forward without a chain (older
@@ -278,6 +282,8 @@ class SMCPConfig:
         config.api_key = os.getenv('SCP_API_KEY', config.api_key)
         config.secret_key = os.getenv('SCP_SECRET_KEY', config.secret_key)
         config.jwt_secret = os.getenv('SCP_JWT_SECRET', config.jwt_secret)
+        config.security.federation_hmac_secret = os.getenv(
+            'SCP_FEDERATION_HMAC_SECRET', config.security.federation_hmac_secret)
         config.kdf_salt = os.getenv('SCP_KDF_SALT', config.kdf_salt)
         config.mode = os.getenv('SCP_MODE', config.mode)
         

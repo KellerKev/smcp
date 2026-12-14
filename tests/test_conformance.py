@@ -116,3 +116,54 @@ def test_federation_delegation_chain_vector():
     assert scope == d["effective_scope"]
     for granted, requested, expected in d["permission_covers"]:
         assert permission_covers(granted, requested) is expected, (granted, requested)
+
+
+def test_federation_result_vectors_from_the_spec_text():
+    """§9: the reply tip, a proof carrying it, and result messages, recomputed with bare
+    primitives (sorted keys, compact separators, SHA-256, HMAC-SHA256)."""
+    import hashlib
+    import hmac
+
+    r = FED["result"]
+
+    def canonical(obj):
+        return json.dumps(obj, sort_keys=True, separators=(",", ":"))
+
+    def mac(text):
+        return hmac.new(r["hmac_secret"].encode(), text.encode(), hashlib.sha256).hexdigest()
+
+    assert hashlib.sha256(json.dumps(r["task"], sort_keys=True).encode()).hexdigest() == r["task_hash"]
+    assert canonical(r["reply"]) == r["reply_canonical"]
+    assert hashlib.sha256(r["reply_canonical"].encode()).hexdigest() == r["reply_tip"]
+    assert r["proof"]["reply_tip"] == r["reply_tip"]
+    assert canonical(r["proof"]) == r["proof_canonical"] and mac(r["proof_canonical"]) == r["proof_signature"]
+    for item in r["results"]:
+        assert canonical(item["signed"]["result"]) == item["canonical"]
+        assert mac(item["canonical"]) == item["signed"]["signature"]
+
+
+def test_federation_result_cases_with_the_reference():
+    import pytest
+
+    from smcp_config import SMCPConfig
+    from smcp_federated_auth import FederatedAuthManager, ResultInbox
+
+    r = FED["result"]
+    by_seq = {i["signed"]["result"]["seq"]: i["signed"] for i in r["results"]}
+
+    def inbox():
+        cfg = SMCPConfig(node_id=r["sender"], jwt_secret="unrelated-session-token-key-000000000")
+        cfg.security.federation_hmac_secret = r["hmac_secret"]
+        box = ResultInbox(FederatedAuthManager(cfg, r["sender"]))
+        box.issue(r["worker"], r["task_hash"], r["reply"])
+        return box
+
+    assert [m["seq"] for m in inbox().accept(list(by_seq.values()), now=r["now"])] == [1, 2]
+    for case in r["cases"]:
+        box = inbox()
+        box.accept([by_seq[s] for s in case["accepted"]], now=r["now"])
+        if case["expect"] == "drop":
+            assert box.accept([case["signed"]], now=r["now"]) == [], case["why"]
+        else:
+            with pytest.raises(ValueError):
+                box.accept([case["signed"]], now=r["now"])

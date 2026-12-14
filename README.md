@@ -96,7 +96,7 @@ A client connects with `SMCPClient` and invokes tools with `invoke_tool`; see th
 |---|---|
 | [Complete guide](docs/guide.md) | security modes, RS256 and enterprise setup, A2A, connectors, configuration, demos |
 | [Protocol](docs/SMCP_PROTOCOL.md) | the wire protocol |
-| [A2A and federation](docs/SMCP_A2A_SPEC.md) | agent-to-agent forwarding and delegation chains |
+| [A2A and federation](docs/SMCP_A2A_SPEC.md) | agent-to-agent forwarding, delegation chains, and results back to the sender |
 | [Architecture](docs/ARCHITECTURE_OVERVIEW.md) | components and how they fit together |
 | [MCP and SMCP](docs/MCP_SMCP_COMPARISON.md) | what SMCP adds to MCP |
 | [Connectors](docs/CONNECTOR_DEVELOPMENT_GUIDE.md) | building tools against the connector interface |

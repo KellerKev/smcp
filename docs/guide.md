@@ -68,7 +68,7 @@ See the [Roadmap](../ROADMAP.md) for what's deferred and current limitations.
 
 ### Protocol specs
 - [**SMCP Wire Protocol**](SMCP_PROTOCOL.md) - Normative v3.0 spec (envelope, key schedule, signing, state machine) with conformance vectors
-- [**SMCP A2A Spec**](SMCP_A2A_SPEC.md) - Agents, discovery, federated forwarding, proofs, session keys
+- [**SMCP A2A Spec**](SMCP_A2A_SPEC.md) - Agents, discovery, federated forwarding, proofs, session keys, results back to the sender (§9)
 
 ### Architecture & Design
 - [**Architecture Overview**](ARCHITECTURE_OVERVIEW.md) - Complete system architecture, data flows, and design patterns

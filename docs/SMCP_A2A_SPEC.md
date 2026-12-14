@@ -78,7 +78,12 @@ Two schemes, selected by the signer's configuration:
   proof JSON with its own RSA private key (RSA-PSS, SHA-256); verifiers check
   against the signer's registered public key. No shared-secret holder can forge.
 - **HS256 (shared-secret HMAC, demo/single-domain):** HMAC over the canonical
-  proof JSON keyed by `jwt_secret`.
+  proof JSON keyed by the federation's shared secret
+  (`security.federation_hmac_secret`). It MUST NOT be the key a node signs its
+  own transport session tokens with: every peer that checks an HMAC proof holds
+  this secret, and could otherwise mint session tokens for any namespace of that
+  node. (Nodes that set no federation secret fall back to `jwt_secret`, with a
+  warning, for compatibility.)
 
 Security rules (normative):
 - The verifier MUST NOT let the message pick a weaker scheme: if the claimed
@@ -181,5 +186,125 @@ Transport session tokens authenticate client↔server within a node. Federated
 client tokens authenticate the end user's identity across the federation
 (RS256 recommended). Forwarding proofs authenticate the forwarding node
 (per-node RSA recommended). Delegation chains bound what each hop may do: scope,
-hop budget, and lifetime only ever narrow along the chain. Discovery establishes *reachability*, not trust —
+hop budget, and lifetime only ever narrow along the chain. Result messages (§9)
+come back signed by the worker and bound to one task and one reply ticket; they
+carry no authority. Discovery establishes *reachability*, not trust —
 static configuration is authoritative.
+
+## 9. Results back to the sender
+
+A forwarded task (§4) gets one answer: the acknowledgement of `federated_forward`. A task
+that takes longer (an agent working on it, a long job) reports its progress and its
+result with **result messages**: numbered, signed by the node the task was forwarded to,
+and bound to that one task. Forwarding them back as a new request would visit the sender
+again, a loop that §6 refuses, and it would need authority the worker does not have. A
+result therefore carries **no authority**: no client token, no delegation link. Delivering
+one never runs anything at the sender.
+
+Terms: the *sender* forwarded the task; the *worker* received it.
+
+### 9.1 The reply ticket
+
+When it wants results, the sender adds a `reply` object to the request payload (next to
+`task` and `delegation_chain`):
+
+```json
+{"typ": "smcp-reply", "v": 1,
+ "ticket": "<64 lowercase hex: 32 random bytes>",
+ "to": "nodeA",
+ "accept_until": 1700086400.0,
+ "modes": ["pull", "push"]}
+```
+
+and the forwarding proof carries `reply_tip` = SHA-256 (hex) of the canonical JSON of
+`reply`. Like `chain_tip`, `reply_tip` appears only when a `reply` is sent, so proofs
+without one keep their canonical form, and an older receiver still verifies the proof.
+
+- `to` is the sender's node id and MUST equal `proof.forwarded_by`.
+- `accept_until` is chosen by the sender: the latest time a result is useful, in the
+  future and at most 30 days ahead. It need not stay within the client token's `exp`:
+  a result carries no authority.
+- `modes` lists how the sender accepts results. It MUST contain `pull`, and MAY contain
+  `push`.
+
+The worker MUST refuse the request when `reply` and `reply_tip` do not match, when one
+is present without the other, when `to` is not the sender, or when `reply` has unknown
+fields. A receiver that does not implement §9 ignores `reply`. A sender knows from
+capability discovery (`federated_result_poll` is listed) whether to expect results. The
+acknowledgement of a request whose ticket was accepted carries
+`"reply": {"ticket": "...", "accepted": true}`.
+
+### 9.2 The result message
+
+```json
+{"typ": "smcp-result", "v": 1,
+ "ticket": "<the ticket>",
+ "task_hash": "<the task_hash of the forwarding proof>",
+ "from": "nodeB", "to": "nodeA",
+ "seq": 1,
+ "status": "accepted" | "running" | "done" | "failed" | "rejected" | "cancelled" | "expired",
+ "final": false,
+ "result": <any JSON or null>,
+ "note": "<string or null>",
+ "issued_at": 1700000050.0}
+```
+
+carried as `{"result": {...}, "signature": "<hex>", "sig_alg": "PS256" | "HS256"}`. It is
+signed by `from` over its canonical JSON, with the same key, scheme and algorithm
+pinning as `from`'s forwarding proofs (§5). The messages of one ticket are numbered 1,
+2, 3, … without gaps. `final` is true for `done`, `failed`, `rejected`, `cancelled` and
+`expired`, and nothing follows a final message. A message is at most 64 KiB of
+canonical JSON.
+
+### 9.3 Verification at the sender (normative)
+
+For each result message, in order:
+
+- the ticket is one this node issued and still remembers;
+- `to` is this node; `from` is the node the ticket's task was forwarded to and, for a
+  push, the authenticated caller (`from_node`);
+- `task_hash` is the one the task was forwarded with;
+- `issued_at` is no later than the ticket's `accept_until`, and not more than 60 s in
+  the future;
+- the signature is valid for `from` under §5's pinning;
+- `seq` is exactly one more than the last accepted for this ticket. A lower one is a
+  duplicate and is dropped without error; a higher one is a gap (ask again from the
+  last accepted); anything after a final message is refused.
+
+A result message is never executed, and never treated as a request or a delegation. It
+is handed to whatever started the task (an agent's inbox, a waiting call, a callback).
+
+### 9.4 Delivery
+
+**`federated_result_poll`** (at the worker; the sender calls it). Params
+`{"from_node", "encrypted_request"}` under the §7 session with the sender (a fresh
+`federated_key_exchange` when there is none); decrypted:
+`{"ticket": "...", "after": <n>, "wait": <seconds>}`. Only the node named in the ticket's
+`to` may poll it. The answer, encrypted under the same session, is
+`{"results": [<signed result>, ...], "more": false}`: the results after `after`, as soon as
+there is one, or when `wait` (at most 25 s) is up. Polling with `after: n` acknowledges
+1…n, and the worker may forget them. This is the direction the task already took, so it
+works when only the sender can open connections.
+
+**`federated_result`** (at the sender; the worker calls it, when `push` is in `modes` and
+the worker can reach the sender). Decrypted params: `{"results": [<signed result>, ...]}`;
+answer: `{"accepted": <highest seq accepted, or null>}`, which acknowledges up to it.
+
+### 9.5 Several hops
+
+When A forwards to B and B delegates part of the task to C, B issues its own ticket to
+C. C's results come to B; B decides what of them goes into its own results for A's
+ticket, signed by B. A never sees a message from C and needs no key of C: each hop
+answers to the one before it, as in §6.
+
+### 9.6 Limits
+
+A worker keeps at most 100 unacknowledged messages per ticket (dropping the oldest
+non-final ones), and forgets a ticket at `accept_until` or once its final message is
+acknowledged. A sender caps how many tickets it has open.
+
+Reference: `new_reply`, `reply_tip`, `result_message`, `ResultInbox` (sender),
+`ResultOutbox` (worker), and `FederatedSCPNode.forward_request(..., reply=True)`,
+`poll_results`, `post_result`, `push_results` in `smcp_federated_auth.py`.
+Conformance vectors (reply tip, a proof with it, result messages, and cases a sender
+must refuse) are in `tests/federation_conformance_vectors.json` under `result`.
