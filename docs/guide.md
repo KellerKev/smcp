@@ -443,9 +443,49 @@ pixi run create-config   # writes scp_config.toml with fresh strong secrets
 
 ## 🤝 MCP Compatibility
 
-SMCP keeps MCP's tool model intact; the security layer is additive. Standard MCP tools continue to
-work, and the [MCP bridge](../smcp_mcp_bridge.py) connects SMCP to external MCP servers (refusing to
-send credentials over plaintext unless the target is loopback).
+SMCP keeps MCP's tool model intact; the security layer is additive. Both directions speak both
+eras of MCP:
+
+| Era | Versions | How a peer starts |
+|---|---|---|
+| modern | `2026-07-28` | no handshake: every request carries `_meta["io.modelcontextprotocol/protocolVersion"]` and `clientCapabilities`; `server/discover` describes the server |
+| legacy | `2025-11-25`, `2025-06-18`, `2025-03-26`, `2024-11-05` | `initialize` negotiates the version, then `notifications/initialized` |
+
+**Inbound** ([`smcp_mcp_ingress.py`](../smcp_mcp_ingress.py)). `MCPIngress(node)` serves a node's
+tools to MCP clients. Every `tools/call` goes through `SMCPNode.authorize_and_invoke`, the gate
+native SMCP calls pass. The ingress serves modern and legacy requests side by side:
+
+- A request with modern `_meta` is served statelessly. Results carry `resultType`, and lists carry
+  `ttlMs` and `cacheScope`. Unknown versions get `-32022` with the supported list.
+- `initialize` selects legacy semantics.
+
+Transports:
+
+- `handle_request(message, bearer)`: no transport.
+- `handle_http(method, headers, body)`: Streamable HTTP. It checks the `MCP-Protocol-Version`,
+  `Mcp-Method` and `Mcp-Name` headers against the body (`-32020` when they differ) and the `Origin`
+  header (`allowed_origins`). It answers POST only, with no sessions and no server stream (GET and
+  DELETE get 405), and notifications with 202.
+- `serve_stdio(bearer=...)`.
+
+`versions=` limits what is served, for example `MODERN_VERSIONS` for a modern-only server.
+
+**Outbound** ([`smcp_mcp_bridge.py`](../smcp_mcp_bridge.py),
+[`smcp_mcp_client.py`](../smcp_mcp_client.py)). A server registered with `protocol="mcp"` (Streamable
+HTTP at `url`) or `protocol="mcp-stdio"` (`command`) is reached with `MCPClient`:
+
+1. The client probes with `server/discover`.
+2. If the server answers as a legacy server, the client falls back to `initialize`, as the
+   specification recommends.
+
+The server's tools become namespaced node capabilities (`mcp:<server_id>:<tool>`) with the tools'
+own input schemas. They are therefore authorized, consented, filtered and audited like native
+tools. The bridge refuses to send credentials over plaintext unless the target is loopback.
+
+The client declares no sampling, elicitation or roots capability. A server that needs one answers
+`input_required` (modern) or sends a request (legacy), and the call fails with an `MCPError`. The
+`ws`, `http` and `sse` protocols keep the bridge's own method names for the MindsDB and LangChain
+presets.
 
 ## 🤲 Contributing
 
@@ -480,10 +520,12 @@ This project is licensed under the MIT License.
   proofs (RSA-PSS; no shared secret can forge), and optional forward-secret ECDH session keys
   (`crypto.perfect_forward_secrecy`), test-covered. HS256 shared-secret remains available for a
   single trust domain
-- ✅ **MCP interop (bidirectional)**: outbound bridged MCP tools inherit the SMCP security pipeline
-  (per-tool authz, consent, output-filter, audit, anti-shadowing namespacing); inbound
+- ✅ **MCP interop (bidirectional, MCP 2026-07-28 and the legacy versions)**: outbound bridged MCP
+  tools inherit the SMCP security pipeline (per-tool authz, consent, output-filter, audit,
+  anti-shadowing namespacing), and standard MCP servers are reached with a dual-era client
+  ([`smcp_mcp_client.py`](../smcp_mcp_client.py)); inbound
   [`smcp_mcp_ingress.py`](../smcp_mcp_ingress.py) lets standard MCP clients call SMCP tools under the
-  same gate, test-covered
+  same gate over Streamable HTTP or stdio, test-covered
 - ✅ **Malgra guardrail plugin**: [`smcp_malgra_guard.py`](../smcp_malgra_guard.py) wires the
   consent/output-filter hooks to Malgra's policy engine for prompt-injection / tool-poisoning defense
   (with a local injection-regex fast path + fail-open/closed), test-covered. See

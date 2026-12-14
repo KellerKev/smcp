@@ -143,8 +143,10 @@ for a loopback target. Servers enforce a max message size and per-IP rate limits
 ## 9. Interoperability notes
 
 SMCP is a standalone secure agent protocol, not JSON-RPC/MCP on the wire. It
-interoperates with MCP through the bridge (`smcp_mcp_bridge.py`), which adapts
-SMCP tool invocations to external MCP servers over their native transport. To
+interoperates with MCP in both directions and both MCP eras (2026-07-28, and
+2025-11-25 down to 2024-11-05): the ingress (`smcp_mcp_ingress.py`) serves SMCP
+tools to MCP clients, and the bridge (`smcp_mcp_bridge.py`, `smcp_mcp_client.py`)
+makes the tools of MCP servers SMCP tools; see docs/guide.md, "MCP Compatibility". To
 implement a conformant peer, reproduce §2–§7 exactly and check against the
 vectors in `tests/conformance_vectors.json`.
 

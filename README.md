@@ -71,7 +71,7 @@ sequenceDiagram
 |---|---|
 | **Security modes** | basic and encrypted modes, RS256 asymmetric tokens, enterprise mode with external identity providers |
 | **Multi-agent (A2A)** | discovery (static, DNS, Consul, etcd), sequential and parallel orchestration, federated forwarding with delegation chains |
-| **MCP interoperability** | outbound bridged MCP tools inherit the security pipeline; inbound, standard MCP clients can call SMCP tools |
+| **MCP interoperability** | MCP 2026-07-28 (stateless) and 2025-11-25 down to 2024-11-05 (`initialize`), in both directions: standard MCP clients call SMCP tools through the ingress (Streamable HTTP or stdio), and standard MCP servers become SMCP tools through the bridge; both under the same security pipeline |
 | **Connectors** | hardened DuckDB and filesystem connectors, fail-closed by default |
 | **Integrations** | CrewAI and MindsDB examples |
 

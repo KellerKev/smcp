@@ -65,8 +65,12 @@ class MCPServerConfig:
     mindsdb_project: Optional[str] = None
     mindsdb_model: Optional[str] = None
     
-    # Protocol settings
-    protocol: str = "ws"  # ws, http, grpc
+    # Protocol settings. "mcp" is a standard MCP server over Streamable HTTP at `url`, and
+    # "mcp-stdio" one run as the child process `command`; both in either era of MCP (2026-07-28
+    # stateless, or 2025-11-25 and earlier with initialize), whose tools become capabilities.
+    # ws, http and sse send this bridge's own JSON-RPC methods (MindsDB, LangChain presets).
+    protocol: str = "ws"  # ws, http, sse, mcp, mcp-stdio
+    command: Optional[List[str]] = None
     version: str = "1.0"
     # Transport security: refuse to send credentials over plaintext unless this
     # is explicitly set AND the target is loopback.
@@ -411,6 +415,9 @@ class MCPBridge:
         self.protocol_adapter = MCPProtocolAdapter()
         self.capability_mapper = MCPCapabilityMapper()
         self.capability_index: Dict[str, List[str]] = {}  # capability -> [server_ids]
+        # Standard MCP servers (protocol "mcp" / "mcp-stdio"): their client and tool schemas.
+        self.mcp_clients: Dict[str, Any] = {}
+        self.mcp_tools: Dict[str, Dict[str, Dict[str, Any]]] = {}
         # Owning SMCPNode. When attached, each bridged capability is registered as
         # a native node capability so bridged invocations flow through the SAME
         # gate as native tools (per-tool authz, param validation, consent hook,
@@ -427,6 +434,8 @@ class MCPBridge:
 
     def _register_bridged_capabilities(self, config: MCPServerConfig,
                                        smcp_capabilities: List[str]) -> None:
+        if config.server_id in self.mcp_tools:
+            return self._register_mcp_tools(config)
         """Expose each bridged capability as a native, namespaced node capability
         whose handler routes to this specific MCP server through execute_task."""
         if self.node is None:
@@ -454,11 +463,87 @@ class MCPBridge:
                 make_handler(config.server_id, cap),
             )
         
+    def _register_mcp_tools(self, config: MCPServerConfig) -> None:
+        """A standard MCP server's tools as namespaced node capabilities, with the tools' own
+        input properties, so the node validates arguments before the call leaves."""
+        from smcp_core import Capability
+        for tool_name, tool in self.mcp_tools[config.server_id].items():
+            bridged_name = self._bridged_name(config.server_id, tool_name)
+            if bridged_name in getattr(self.node, "capabilities", {}):
+                continue
+            schema = tool.get("inputSchema") if isinstance(tool.get("inputSchema"), dict) else {}
+
+            def make_handler(server_id: str, name: str):
+                def handler(**arguments):
+                    return asyncio.run(self._call_mcp_tool(server_id, name, arguments))
+                return handler
+
+            self.node.register_capability(
+                Capability(name=bridged_name,
+                           description=tool.get("description") or f"MCP tool '{tool_name}' on {config.name}",
+                           parameters=self._capability_parameters(schema)),
+                make_handler(config.server_id, tool_name))
+
+    @staticmethod
+    def _capability_parameters(schema: Dict[str, Any]) -> Dict[str, Any]:
+        """An MCP inputSchema in the node's capability form: the properties, plus a
+        ``required`` list when the schema has one."""
+        params = dict(schema.get("properties") or {})
+        if isinstance(schema.get("required"), list) and "required" not in params:
+            params["required"] = list(schema["required"])
+        return params
+
+    def _mcp_client(self, config: MCPServerConfig):
+        from smcp_mcp_client import HTTPTransport, MCPClient, StdioTransport
+        if config.protocol == "mcp-stdio":
+            if not config.command:
+                raise ValueError("protocol mcp-stdio needs a command")
+            transport = StdioTransport(config.command, timeout=config.timeout)
+        else:
+            transport = HTTPTransport(config.url, headers=MCPConnectionPool(config)._get_auth_headers(),
+                                      timeout=config.timeout, allow_insecure=config.allow_insecure)
+        return MCPClient(transport)
+
+    async def _register_standard_mcp(self, config: MCPServerConfig) -> bool:
+        client = self._mcp_client(config)
+        try:
+            await client.connect()
+            tools = {t["name"]: t for t in await client.list_tools()}
+        except Exception as e:
+            logger.error(f"Failed to register MCP server {config.name}: {e}")
+            await client.close()
+            return False
+        if config.capabilities:                      # a configured list narrows what is exposed
+            tools = {n: t for n, t in tools.items() if n in config.capabilities}
+        config.capabilities = sorted(tools)
+        self.servers[config.server_id] = config
+        self.mcp_clients[config.server_id] = client
+        self.mcp_tools[config.server_id] = tools
+        for name in config.capabilities:
+            providers = self.capability_index.setdefault(name, [])
+            if providers:
+                logger.warning(f"Capability {name!r} already provided by {providers[0]!r}; "
+                               f"{config.server_id!r} also claims it (potential shadowing). "
+                               f"Routing keeps the first-registered provider.")
+            providers.append(config.server_id)
+        if self.node is not None:
+            self._register_mcp_tools(config)
+        logger.info(f"Registered MCP server {config.name} (MCP {client.version}, "
+                    f"{'modern' if client.modern else 'legacy'}) with tools: {config.capabilities}")
+        return True
+
+    async def _call_mcp_tool(self, server_id: str, name: str, arguments: Dict[str, Any]) -> Any:
+        from smcp_mcp_client import tool_result_value
+        result = await self.mcp_clients[server_id].call_tool(name, arguments)
+        return tool_result_value(result)
+
     async def register_server(self, config: MCPServerConfig) -> bool:
         """Register an MCP server. Only commit the server into the routing
         tables once its pool is live — a partial registration would leave a
         phantom server that _select_server routes tasks to, producing endless
         KeyError-driven failures."""
+        if config.protocol in ("mcp", "mcp-stdio"):
+            return await self._register_standard_mcp(config)
         pool = None
         try:
             # Create connection pool first (fails closed if unreachable).
@@ -563,6 +648,19 @@ class MCPBridge:
 
         self._audit({"event": "bridge_invoke", "server_id": server_id,
                      "capability": capability, "bridged": True, "status": "start"})
+
+        if server_id in self.mcp_clients:
+            arguments = task.get("arguments") if isinstance(task.get("arguments"), dict) else task
+            try:
+                value = await self._call_mcp_tool(server_id, capability or "", arguments)
+            except Exception as e:
+                self._audit({"event": "bridge_invoke", "server_id": server_id,
+                             "capability": capability, "bridged": True, "status": "error"})
+                return {"status": "error", "error": str(e), "server_id": server_id}
+            self._audit({"event": "bridge_invoke", "server_id": server_id,
+                         "capability": capability, "bridged": True, "status": "success"})
+            return {"status": "completed", "result": value, "server_id": server_id,
+                    "timestamp": datetime.now().isoformat()}
 
         mcp_request = self.protocol_adapter.translate_request(
             {"action": "execute_task", "task": task}, server_config)
@@ -726,7 +824,14 @@ class MCPBridge:
         """Check health of specific server"""
         if server_id not in self.servers:
             return False
-        
+        client = self.mcp_clients.get(server_id)
+        if client is not None:
+            try:                                  # modern: server/discover; legacy: ping
+                await client.request("server/discover" if client.modern else "ping", {})
+                return True
+            except Exception:
+                return False
+
         health_request = {
             "jsonrpc": "2.0",
             "id": str(uuid.uuid4()),
@@ -741,6 +846,10 @@ class MCPBridge:
         """Close all connections"""
         for pool in self.connection_pools.values():
             await pool.close()
+        for client in self.mcp_clients.values():
+            await client.close()
+        self.mcp_clients.clear()
+        self.mcp_tools.clear()
         
         self.servers.clear()
         self.connection_pools.clear()
