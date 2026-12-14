@@ -24,7 +24,7 @@ import json
 import uuid
 import aiohttp
 import websockets
-from typing import Dict, Any, Optional, List, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 from dataclasses import dataclass, field
 from datetime import datetime
 from enum import Enum
@@ -75,6 +75,12 @@ class MCPServerConfig:
     # Transport security: refuse to send credentials over plaintext unless this
     # is explicitly set AND the target is loopback.
     allow_insecure: bool = False
+    # Standard MCP servers ("mcp", "mcp-stdio") only: a host that can ask a user gives a handler
+    # here, handler(params, server_info) -> ElicitResult (plain or async; see smcp_mcp_client).
+    # The client then declares elicitation (these modes) and the server may ask, in either era.
+    # None (the default): no elicitation is declared, and a server that asks gets nothing.
+    elicit: Optional[Callable[[Dict[str, Any], Dict[str, Any]], Any]] = None
+    elicitation_modes: List[str] = field(default_factory=lambda: ["form"])
     
     def to_dict(self) -> Dict[str, Any]:
         """Convert config to dictionary"""
@@ -502,7 +508,7 @@ class MCPBridge:
         else:
             transport = HTTPTransport(config.url, headers=MCPConnectionPool(config)._get_auth_headers(),
                                       timeout=config.timeout, allow_insecure=config.allow_insecure)
-        return MCPClient(transport)
+        return MCPClient(transport, elicit=config.elicit, elicitation_modes=config.elicitation_modes)
 
     async def _register_standard_mcp(self, config: MCPServerConfig) -> bool:
         client = self._mcp_client(config)

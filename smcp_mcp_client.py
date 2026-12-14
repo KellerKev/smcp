@@ -16,11 +16,24 @@ Transports: ``HTTPTransport`` (Streamable HTTP; JSON or a per-request SSE stream
 ``StdioTransport`` (a child process, one JSON-RPC message per line). Both work from any event
 loop, so a bridged tool can be called from the node's worker threads.
 
-This client declares no client capabilities (no sampling, elicitation or roots). A modern
-server that answers ``input_required`` (it needs one of those) gets an MCPError back to the
-caller, as does a legacy server's request to the client.
+Asking the user (elicitation). A client made with ``elicit=handler`` declares the
+``elicitation`` capability (``elicitation_modes``, form by default) and fulfils the server's
+``elicitation/create`` requests with the handler: ``handler(params, server_info)``, plain or
+async, returns an ElicitResult (``{"action": "accept", "content": {...}}``, or ``decline`` /
+``cancel``). The host decides how to ask; the MCP specification requires it to show which server
+asks, and to let the user decline. In the modern era a server asks by answering
+``input_required`` (multi round-trip requests): the client gathers the answers and retries the
+original request with ``inputResponses`` and the server's ``requestState`` returned unchanged.
+An ``input_required`` with only a ``requestState`` is retried as it is (with a short backoff).
+In the legacy era the server sends ``elicitation/create`` as a request on the open request (a
+line on stdio, an event on the HTTP response stream), and the handler's answer goes back to it.
+
+Roots and sampling are deprecated in 2026-07-28, and this client offers neither. Without a
+handler it declares no client capabilities; a server that asks for anything it did not declare
+gets nothing, and the caller an MCPError.
 """
 import asyncio
+import inspect
 import itertools
 import json
 import logging
@@ -28,13 +41,28 @@ import queue
 import subprocess
 import threading
 import time
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from typing import Any, Awaitable, Callable, Dict, List, Optional, Sequence, Tuple, Union
 
 from smcp_mcp_protocol import (
-    INTERNAL_ERROR, LEGACY_VERSIONS, META_CLIENT_CAPS, META_CLIENT_INFO, META_VERSION,
-    METHOD_NOT_FOUND, MODERN_ERROR_CODES, MODERN_VERSIONS, NAMED_METHODS, UNSUPPORTED_VERSION,
-    encode_header_value, is_modern_version, pick_version, split_result,
+    ELICIT_ACTIONS, ELICIT_METHOD, ELICITATION_MODES, INPUT_REQUIRED_METHODS, INTERNAL_ERROR,
+    INVALID_PARAMS, LEGACY_VERSIONS, META_CLIENT_CAPS, META_CLIENT_INFO, META_VERSION,
+    METHOD_NOT_FOUND, MISSING_CLIENT_CAPABILITY, MODERN_ERROR_CODES, MODERN_VERSIONS,
+    NAMED_METHODS, UNSUPPORTED_VERSION, encode_header_value, is_modern_version, pick_version,
+    rpc_error, rpc_result, split_result,
 )
+
+# handler(params, server_info) -> ElicitResult, plain or async
+ElicitHandler = Callable[[Dict[str, Any], Dict[str, Any]], Union[Dict[str, Any], Awaitable[Dict[str, Any]]]]
+# what a transport calls with a legacy server's request to the client; returns the answer
+ServerRequestHandler = Callable[[Dict[str, Any]], Awaitable[Dict[str, Any]]]
+
+
+def _default_answer(msg: Dict[str, Any]) -> Dict[str, Any]:
+    """A legacy server's request to a client that has nothing to offer: ping is answered, the
+    rest refused."""
+    if msg.get("method") == "ping":
+        return rpc_result(msg.get("id"), {})
+    return rpc_error(msg.get("id"), METHOD_NOT_FOUND, "not supported by this client")
 
 logger = logging.getLogger("smcp_mcp_client")
 
@@ -69,6 +97,7 @@ class HTTPTransport:
         self.headers = dict(headers or {})
         self.timeout = timeout
         self.session_id: Optional[str] = None       # legacy sessions only
+        self.on_server_request: Optional[ServerRequestHandler] = None   # set by MCPClient
 
     async def send(self, message: Dict[str, Any], headers: Dict[str, str]) -> Optional[Dict[str, Any]]:
         import aiohttp
@@ -89,7 +118,8 @@ class HTTPTransport:
                         return None
                     ctype = resp.headers.get("Content-Type", "")
                     if "text/event-stream" in ctype:
-                        answer = await self._from_stream(resp, message.get("id"))
+                        answer = await self._from_stream(resp, message.get("id"),
+                                                         lambda msg: self._answer(s, h, msg))
                     else:
                         raw = await resp.read()
                         try:
@@ -109,9 +139,10 @@ class HTTPTransport:
             raise TransportError(str(e)) from e
 
     @staticmethod
-    async def _from_stream(resp, rid) -> Optional[Dict[str, Any]]:
-        """The response to request ``rid`` from a per-request SSE stream (notifications such as
-        progress on the way are skipped)."""
+    async def _from_stream(resp, rid, answer_request=None) -> Optional[Dict[str, Any]]:
+        """The response to request ``rid`` from a per-request SSE stream. Notifications on the
+        way (such as progress) are skipped; a legacy server's request to the client is handed to
+        ``answer_request``."""
         data: List[str] = []
         async for raw in resp.content:
             line = raw.decode("utf-8", errors="replace").rstrip("\r\n")
@@ -124,9 +155,23 @@ class HTTPTransport:
                 except ValueError:
                     msg = None
                 data = []
-                if isinstance(msg, dict) and msg.get("id") == rid and ("result" in msg or "error" in msg):
+                if not isinstance(msg, dict):
+                    continue
+                if msg.get("id") == rid and ("result" in msg or "error" in msg):
                     return msg
+                if "method" in msg and "id" in msg and answer_request is not None:
+                    await answer_request(msg)
         return None
+
+    async def _answer(self, session, headers: Dict[str, str], msg: Dict[str, Any]) -> None:
+        """Answer a legacy server's request with a POST of the response (Streamable HTTP)."""
+        answer = await self.on_server_request(msg) if self.on_server_request else _default_answer(msg)
+        h = {k: v for k, v in headers.items() if k not in ("Mcp-Method", "Mcp-Name")}
+        if self.session_id:
+            h["Mcp-Session-Id"] = self.session_id
+        async with session.post(self.url, data=json.dumps(answer), headers=h) as resp:
+            if resp.status >= 400:
+                logger.warning("the server refused our answer to %s: HTTP %s", msg.get("method"), resp.status)
 
     async def close(self) -> None:
         return None
@@ -145,6 +190,7 @@ class StdioTransport:
         self._proc: Optional[subprocess.Popen] = None
         self._lines: "queue.Queue" = queue.Queue()
         self._lock = threading.Lock()
+        self.on_server_request: Optional[ServerRequestHandler] = None   # set by MCPClient
 
     def _start(self) -> subprocess.Popen:
         if self._proc is None or self._proc.poll() is not None:
@@ -161,7 +207,8 @@ class StdioTransport:
             lines.put(line)
         lines.put(None)                            # the process ended
 
-    def _exchange(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def _exchange(self, message: Dict[str, Any],
+                  loop: Optional[asyncio.AbstractEventLoop] = None) -> Optional[Dict[str, Any]]:
         with self._lock:
             proc = self._start()
             try:
@@ -191,15 +238,17 @@ class StdioTransport:
                 if msg.get("id") == message["id"] and ("result" in msg or "error" in msg):
                     return msg
                 if "method" in msg and "id" in msg:
-                    # a legacy server's request to the client: ping is answered, the rest refused
-                    answer = ({"jsonrpc": "2.0", "id": msg["id"], "result": {}} if msg["method"] == "ping"
-                              else {"jsonrpc": "2.0", "id": msg["id"], "error": {
-                                  "code": METHOD_NOT_FOUND, "message": "not supported by this client"}})
+                    # a legacy server's request to the client, answered on the caller's loop
+                    if self.on_server_request is not None and loop is not None:
+                        answer = asyncio.run_coroutine_threadsafe(self.on_server_request(msg), loop).result()
+                        deadline = time.monotonic() + self.timeout   # the user's time is not the server's
+                    else:
+                        answer = _default_answer(msg)
                     proc.stdin.write(json.dumps(answer) + "\n")
                     proc.stdin.flush()
 
     async def send(self, message: Dict[str, Any], headers: Dict[str, str]) -> Optional[Dict[str, Any]]:
-        return await asyncio.to_thread(self._exchange, message)
+        return await asyncio.to_thread(self._exchange, message, asyncio.get_running_loop())
 
     async def close(self) -> None:
         proc, self._proc = self._proc, None
@@ -217,8 +266,20 @@ class MCPClient:
 
     def __init__(self, transport: Any, *, client_name: str = "smcp-bridge",
                  client_version: str = "4.0", modern_versions: Sequence[str] = MODERN_VERSIONS,
-                 legacy_versions: Sequence[str] = LEGACY_VERSIONS):
+                 legacy_versions: Sequence[str] = LEGACY_VERSIONS,
+                 elicit: Optional[ElicitHandler] = None,
+                 elicitation_modes: Sequence[str] = ("form",), max_input_rounds: int = 16):
+        modes = tuple(dict.fromkeys(elicitation_modes or ()))
+        if elicit is not None and (not modes or any(m not in ELICITATION_MODES for m in modes)):
+            raise ValueError(f"elicitation_modes must be some of {ELICITATION_MODES}, got {modes!r}")
+        if max_input_rounds < 1:
+            raise ValueError("max_input_rounds must be at least 1")
+        self.elicit = elicit
+        self.elicitation_modes = modes if elicit is not None else ()
+        self.max_input_rounds = max_input_rounds
         self.transport = transport
+        if hasattr(transport, "on_server_request"):
+            transport.on_server_request = self._answer_server_request
         self.client_info = {"name": client_name, "version": client_version}
         self.modern_versions = tuple(sorted(modern_versions, reverse=True))
         self.legacy_versions = tuple(sorted(legacy_versions, reverse=True))
@@ -267,7 +328,7 @@ class MCPClient:
     async def _initialize(self) -> str:
         result = await self._request("initialize", {
             "protocolVersion": self.legacy_versions[0],
-            "capabilities": {},
+            "capabilities": self.capabilities(),
             "clientInfo": dict(self.client_info),
         }, modern=False)
         version = result.get("protocolVersion")
@@ -299,12 +360,87 @@ class MCPClient:
         return await self.request("tools/call", {"name": name, "arguments": arguments or {}})
 
     async def request(self, method: str, params: Dict[str, Any]) -> Dict[str, Any]:
+        """One request, to its final result: in the modern era an ``input_required`` answer is
+        fulfilled and the request retried (multi round-trip requests), at most
+        ``max_input_rounds`` times."""
         if self.version is None:
             await self.connect()
-        return await self._request(method, params, version=self.version, modern=bool(self.modern))
+        if not self.modern:
+            return await self._request(method, params, version=self.version, modern=False)
+        original = {k: v for k, v in params.items() if k not in ("inputResponses", "requestState")}
+        attempt, waits = dict(original), 0
+        for _ in range(self.max_input_rounds):
+            result = await self._request(method, attempt, version=self.version, modern=True)
+            if result.get("resultType", "complete") == "complete":   # an older server may leave it out
+                return result
+            asked, state = result.get("inputRequests"), result.get("requestState")
+            if asked is not None and not isinstance(asked, dict):
+                raise MCPError(INTERNAL_ERROR, "inputRequests is not an object")
+            if state is not None and not isinstance(state, str):
+                raise MCPError(INTERNAL_ERROR, "requestState is not a string")
+            if not asked and state is None:
+                raise MCPError(INTERNAL_ERROR, "input_required without inputRequests or requestState")
+            attempt = dict(original)                 # a new request: fresh id, only this round's input
+            if asked:
+                attempt["inputResponses"] = {key: await self._fulfil(key, wanted) for key, wanted in asked.items()}
+                waits = 0
+            else:                                    # state only (the server sheds load or is working)
+                if waits:
+                    await asyncio.sleep(min(0.05 * 2 ** (waits - 1), 1.0))
+                waits += 1
+            if state is not None:
+                attempt["requestState"] = state      # echoed exactly; never read
+        raise MCPError(INTERNAL_ERROR, f"the server still needed input after {self.max_input_rounds} rounds")
+
+    def capabilities(self) -> Dict[str, Any]:
+        """The client capabilities this client declares: elicitation, when it has a handler."""
+        if self.elicit is None:
+            return {}
+        return {"elicitation": {mode: {} for mode in self.elicitation_modes}}
 
     async def close(self) -> None:
         await self.transport.close()
+
+    # ---- asking the user
+    async def _fulfil(self, key: str, wanted: Any) -> Dict[str, Any]:
+        """The answer to one of a modern server's inputRequests."""
+        method = wanted.get("method") if isinstance(wanted, dict) else None
+        if method != ELICIT_METHOD or self.elicit is None:
+            raise MCPError(MISSING_CLIENT_CAPABILITY,
+                           f"the server asked for {method or 'something'} ({key}), which this client did not declare")
+        return await self._elicit(wanted.get("params"))
+
+    async def _elicit(self, params: Any) -> Dict[str, Any]:
+        if not isinstance(params, dict):
+            raise MCPError(INVALID_PARAMS, "elicitation/create without params")
+        mode = params.get("mode") or "form"
+        if mode not in self.elicitation_modes:
+            raise MCPError(MISSING_CLIENT_CAPABILITY, f"elicitation mode {mode!r} was not declared")
+        out = self.elicit(dict(params), dict(self.server_info))
+        if inspect.isawaitable(out):
+            out = await out
+        action = out.get("action") if isinstance(out, dict) else None
+        if action not in ELICIT_ACTIONS:
+            raise MCPError(INTERNAL_ERROR, f"the elicitation handler gave no valid action (one of {ELICIT_ACTIONS})")
+        answer: Dict[str, Any] = {"action": action}
+        if action == "accept" and mode == "form":
+            content = out.get("content")
+            if not isinstance(content, dict):
+                raise MCPError(INTERNAL_ERROR, "an accepted form elicitation needs content (an object)")
+            answer["content"] = content
+        return answer
+
+    async def _answer_server_request(self, msg: Dict[str, Any]) -> Dict[str, Any]:
+        """A legacy server's request to this client (the transport sends the answer back)."""
+        if msg.get("method") == ELICIT_METHOD and self.elicit is not None:
+            try:
+                return rpc_result(msg.get("id"), await self._elicit(msg.get("params")))
+            except MCPError as e:
+                return rpc_error(msg.get("id"), e.code, e.message)
+            except Exception:
+                logger.exception("the elicitation handler failed")
+                return rpc_error(msg.get("id"), INTERNAL_ERROR, "elicitation failed")
+        return _default_answer(msg)
 
     # ---- wire
     async def _request(self, method: str, params: Dict[str, Any], *, version: Optional[str] = None,
@@ -318,10 +454,9 @@ class MCPClient:
                            error.get("data"), (answer or {}).get("_http_status"))
         if modern:
             kind = result.get("resultType", "complete")   # an older server may leave it out
-            if kind == "input_required":
-                raise MCPError(INTERNAL_ERROR, "the server needs input this client cannot give "
-                                               "(sampling, elicitation or roots)", result.get("inputRequests"))
-            if kind != "complete":
+            if kind == "input_required" and method not in INPUT_REQUIRED_METHODS:
+                raise MCPError(INTERNAL_ERROR, f"input_required is not allowed on {method}")
+            if kind not in ("complete", "input_required"):
                 raise MCPError(INTERNAL_ERROR, f"unknown resultType {kind!r}")
         return result
 
@@ -336,7 +471,8 @@ class MCPClient:
         if not modern:
             return dict(params)
         meta = dict(params.get("_meta") or {})
-        meta.update({META_VERSION: version, META_CLIENT_CAPS: {}, META_CLIENT_INFO: dict(self.client_info)})
+        meta.update({META_VERSION: version, META_CLIENT_CAPS: self.capabilities(),
+                     META_CLIENT_INFO: dict(self.client_info)})
         return {**params, "_meta": meta}
 
     @staticmethod

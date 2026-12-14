@@ -482,10 +482,36 @@ The server's tools become namespaced node capabilities (`mcp:<server_id>:<tool>`
 own input schemas. They are therefore authorized, consented, filtered and audited like native
 tools. The bridge refuses to send credentials over plaintext unless the target is loopback.
 
-The client declares no sampling, elicitation or roots capability. A server that needs one answers
-`input_required` (modern) or sends a request (legacy), and the call fails with an `MCPError`. The
-`ws`, `http` and `sse` protocols keep the bridge's own method names for the MindsDB and LangChain
-presets.
+**Asking the user (elicitation).** A host that can ask a user gives the bridge a handler:
+
+```python
+async def ask(params, server_info):
+    # show params["message"], name server_info["name"] as the one asking, offer decline
+    return {"action": "accept", "content": {"name": "octocat"}}   # or {"action": "decline"}
+
+MCPServerConfig(..., protocol="mcp", elicit=ask, elicitation_modes=["form"])   # or MCPClient(t, elicit=ask)
+```
+
+The client then declares the `elicitation` capability (form mode by default; add `"url"` for URL
+mode) and fulfils `elicitation/create` with the handler, which may be a plain function or a
+coroutine:
+
+- **Modern:** the server answers `input_required` (multi round-trip requests). The client asks
+  the handler for every request in `inputRequests`. It then retries the original request under a
+  new id, with `inputResponses` and the `requestState` returned unchanged. An `input_required`
+  that carries only a `requestState` is retried as it is, with a short backoff. A retry carries
+  only its own round's answers and state. After `max_input_rounds` (16) the call fails.
+- **Legacy:** the server sends `elicitation/create` as a request while the call is open, as a
+  line on stdio or as an event on the HTTP response stream. The handler's answer goes back on
+  the same stdio stream, or is posted to the endpoint.
+
+Without a handler the client declares no capabilities. A server that asks anyway, or asks for a
+mode that was not declared, gets nothing, and the call fails with an `MCPError`. Roots and
+sampling are deprecated in MCP 2026-07-28 and are not offered: a request for them fails the call
+the same way. A legacy server's `ping` is always answered.
+
+The `ws`, `http` and `sse` protocols keep the bridge's own method names for the MindsDB and
+LangChain presets.
 
 ## 🤲 Contributing
 

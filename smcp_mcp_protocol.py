@@ -44,6 +44,14 @@ MODERN_ERROR_CODES = frozenset({HEADER_MISMATCH, MISSING_CLIENT_CAPABILITY, UNSU
 # Methods whose Streamable HTTP request carries an Mcp-Name header, and the param it repeats.
 NAMED_METHODS = {"tools/call": "name", "prompts/get": "name", "resources/read": "uri"}
 
+# Multi round-trip requests (2026-07-28, "Multi Round-Trip Requests"): the only requests a
+# server may answer with resultType "input_required", and the request it may ask for that this
+# client can fulfil. Roots and sampling are deprecated in 2026-07-28; this client offers neither.
+INPUT_REQUIRED_METHODS = frozenset({"tools/call", "prompts/get", "resources/read"})
+ELICIT_METHOD = "elicitation/create"
+ELICITATION_MODES = ("form", "url")
+ELICIT_ACTIONS = ("accept", "decline", "cancel")
+
 
 def is_modern_version(version: Any) -> bool:
     """True for a date-string version of 2026-07-28 or later (dates sort as strings)."""
