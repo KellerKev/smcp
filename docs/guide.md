@@ -59,7 +59,7 @@ with an audit trail (see [Security modes](#-security-modes) below).
 > which lets standard MCP clients call SMCP tools under the same gate. LLM-layer threats (prompt
 > injection, tool poisoning) are handled via pluggable safety hooks; a ready-made
 > [Malgra guardrail plugin](MALGRA_INTEGRATION.md) wires those hooks to the
-> [Malgra](https://github.com/KellerKev/malgra) policy engine (span-provenance injection detection,
+> Malgra policy engine (span-provenance injection detection,
 > tool-poisoning defense), and Malgra is a byte-for-byte-interoperable Rust SMCP peer.
 
 See the [Roadmap](../ROADMAP.md) for what's deferred and current limitations.
@@ -599,7 +599,7 @@ This project is licensed under the MIT License.
   apply the client token's scope, so mixed federations keep working
 - ✅ **Cross-language interop**: the federation crypto (canonical proofs, HMAC/PS256 proofs, RS256
   tokens, ECDH, AES-GCM-AAD) is verified byte-for-byte against the Rust
-  [Malgra](https://github.com/KellerKev/malgra) implementation via shared conformance vectors
+  Malgra implementation via shared conformance vectors
   (`tests/federation_conformance_vectors.json`). The same vectors are reproduced by the Python
   ecosystem federation peers — [rixi](https://github.com/KellerKev/rixi) (full peer),
   [zettelkasten-memory](https://github.com/KellerKev/zettelkasten-memory) (receiver),

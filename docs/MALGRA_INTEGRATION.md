@@ -2,7 +2,7 @@
 
 SMCP secures the transport, identity, and authorization of tool calls. It does
 **not** ship a built-in defense against LLM-layer threats — prompt injection, tool
-poisoning, malicious tool descriptions, PII leakage. [Malgra](https://github.com/KellerKev/malgra)
+poisoning, malicious tool descriptions, PII leakage. Malgra, a separate gateway that is not open source,
 does exactly that (span-provenance injection detection, TOFU tool-pinning, a PII
 gate, and a policy engine), and it already speaks SMCP. This doc describes the two
 ways to combine them.
